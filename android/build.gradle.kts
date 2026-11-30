@@ -1,3 +1,4 @@
+import com.android.build.gradle.BaseExtension
 import com.android.build.gradle.LibraryExtension
 import org.gradle.kotlin.dsl.configure
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
@@ -19,6 +20,27 @@ subprojects {
 }
 subprojects {
     project.evaluationDependsOn(":app")
+}
+
+subprojects {
+    afterEvaluate {
+        if (!plugins.hasPlugin("com.android.library")) return@afterEvaluate
+        val library = extensions.findByType(BaseExtension::class.java) ?: return@afterEvaluate
+        val required = rootProject.project(":app")
+            .extensions.findByType(BaseExtension::class.java)
+            ?.compileSdkVersion
+            ?.removePrefix("android-")
+            ?.substringBefore(".")
+            ?.toIntOrNull()
+            ?: 36
+        val current = library.compileSdkVersion
+            ?.removePrefix("android-")
+            ?.substringBefore(".")
+            ?.toIntOrNull()
+        if (current != null && current < required) {
+            library.compileSdkVersion(required)
+        }
+    }
 }
 
 subprojects {
