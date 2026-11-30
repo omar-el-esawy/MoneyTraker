@@ -349,6 +349,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           d.date.day == dateOnly.day,
       orElse: () => TotalMoneyDay.create(date: dateOnly, totalAmount: 0.0),
     );
+    if (finalDay.id != null) {
+      await _storage.rebuildAutoBalanceFromDate(dateOnly);
+    }
     return finalDay.id;
   }
 
@@ -503,6 +506,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       todayDayId = todayRow.id;
     }
 
+    if (todayDayId != null) {
+      await _storage.rebuildAutoBalanceForDay(todayDayId);
+    }
     return todayDayId;
   }
 
@@ -567,40 +573,39 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       targetDayId = await _applyDeltaToHistory(effectiveDate, delta);
     }
 
+    if (targetDayId == null) return;
+
     final normalizedCategory = categoryName?.trim();
-    if (targetDayId == null ||
-        normalizedCategory == null ||
-        normalizedCategory.isEmpty) {
-      return;
+    if (normalizedCategory != null && normalizedCategory.isNotEmpty) {
+      final tagType = delta >= 0 ? TagType.income : TagType.expense;
+      final tag = await _storage.ensureTag(
+        name: normalizedCategory,
+        type: tagType,
+      );
+      final amountToCategorize = (categoryAmount ?? delta.abs()).abs();
+      if (amountToCategorize > 0.0000001 && tag.id != null) {
+        final existing = await _storage.getDeltaEntriesForDay(targetDayId);
+        final current = existing
+            .where((e) => e.tagId == tag.id && !e.autoBalanced)
+            .fold<double>(0.0, (sum, e) => sum + e.amount);
+
+        await _storage.upsertDeltaEntry(
+          dayId: targetDayId,
+          tagId: tag.id!,
+          amount: current + amountToCategorize,
+          autoBalanced: false,
+        );
+      }
     }
 
-    final tagType = delta >= 0 ? TagType.income : TagType.expense;
-    final tag = await _storage.ensureTag(
-      name: normalizedCategory,
-      type: tagType,
-    );
-    final amountToCategorize = (categoryAmount ?? delta.abs()).abs();
-    if (amountToCategorize <= 0.0000001 || tag.id == null) {
-      return;
-    }
-
-    final existing = await _storage.getDeltaEntriesForDay(targetDayId);
-    final current = existing
-        .where((e) => e.tagId == tag.id)
-        .fold<double>(0.0, (sum, e) => sum + e.amount);
-
-    await _storage.upsertDeltaEntry(
-      dayId: targetDayId,
-      tagId: tag.id!,
-      amount: current + amountToCategorize,
-      autoBalanced: false,
-    );
+    await _storage.rebuildAutoBalanceForDay(targetDayId);
   }
 
   Future<void> _transferBetweenSources({
     required String from,
     required String to,
     required double amount,
+    DateTime? effectiveDate,
   }) async {
     if (from == to) return;
     if (amount <= 0) return;
@@ -631,7 +636,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         sourceId: fromSrc.id!,
         deltaAmount: -amount,
         resultingAmount: updatedFrom.amount,
-        createdAt: DateTime.now(),
+        createdAt: effectiveDate ?? DateTime.now(),
         type: MoneySourceChangeType.transferOut,
         note: 'To ${toSrc.name}',
       ),
@@ -641,7 +646,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         sourceId: toSrc.id!,
         deltaAmount: amount,
         resultingAmount: updatedTo.amount,
-        createdAt: DateTime.now(),
+        createdAt: effectiveDate ?? DateTime.now(),
         type: MoneySourceChangeType.transferIn,
         note: 'From ${fromSrc.name}',
       ),
@@ -684,9 +689,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       });
 
       if (fresh.isNotEmpty) {
+        final tags = await _storage.getTags();
         await NotificationService.instance.sendSyncNotification(
           newCount: fresh.length,
           newTransactions: fresh,
+          categoryNames: {
+            for (final tag in tags)
+              if (tag.id != null) tag.id!: tag.name,
+          },
         );
       }
     } catch (_) {
@@ -772,8 +782,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               categoryAmount: categoryAmount,
               effectiveDate: effectiveDate,
             ),
-        onTransfer: (from, to, amount) =>
-            _transferBetweenSources(from: from, to: to, amount: amount),
+        onTransfer: (from, to, amount, {DateTime? effectiveDate}) =>
+            _transferBetweenSources(
+              from: from,
+              to: to,
+              amount: amount,
+              effectiveDate: effectiveDate,
+            ),
         mission: _mission,
         onAddMission: _addMission,
         headerAction: _notificationBell(),

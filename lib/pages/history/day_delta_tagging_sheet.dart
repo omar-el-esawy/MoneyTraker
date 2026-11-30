@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:money_traker/model/day_delta_balance.dart';
 import 'package:money_traker/model/tag.dart';
 import 'package:money_traker/store/money_storage.dart';
+import 'package:money_traker/pages/history/category_allocation_page.dart';
 import 'package:money_traker/pages/widgets/amount_calculator_sheet.dart';
 import 'package:money_traker/pages/widgets/obscurable_amount.dart';
 
@@ -16,6 +17,7 @@ class DayDeltaTaggingSheet extends StatefulWidget {
   final double delta; // today - previous
   final DateTime? entryDate;
   final bool showAmounts;
+  final bool autoBalance;
 
   const DayDeltaTaggingSheet({
     super.key,
@@ -23,6 +25,7 @@ class DayDeltaTaggingSheet extends StatefulWidget {
     required this.delta,
     this.entryDate,
     this.showAmounts = true,
+    this.autoBalance = true,
   });
 
   @override
@@ -63,9 +66,13 @@ class _DayDeltaTaggingSheetState extends State<DayDeltaTaggingSheet> {
     manualExpenses: _manualExpenseTotal,
   );
 
-  double get _autoIncome => _autoBalance.income;
+  double get _autoIncome => widget.autoBalance ? _autoBalance.income : 0;
 
-  double get _autoExpense => _autoBalance.expenses;
+  double get _autoExpense => widget.autoBalance ? _autoBalance.expenses : 0;
+
+  double get _shownNet => widget.autoBalance
+      ? widget.delta
+      : _manualIncomeTotal - _manualExpenseTotal;
 
   double get _totalIncome => _manualIncomeTotal + _autoIncome;
 
@@ -134,6 +141,7 @@ class _DayDeltaTaggingSheetState extends State<DayDeltaTaggingSheet> {
       final type = TagTypeDb.fromDb(row['tagType'] as String);
       final autoBalanced = ((row['autoBalanced'] as num?) ?? 0) > 0;
       if (amount <= 0 || autoBalanced) continue;
+      if (tagId == incomeOthers.id || tagId == expenseOthers.id) continue;
 
       if (type == TagType.income) {
         _incomeManual[tagId] = amount;
@@ -189,7 +197,7 @@ class _DayDeltaTaggingSheetState extends State<DayDeltaTaggingSheet> {
   }
 
   Future<void> _addAllocation(TagType type) async {
-    final draft = await _showAddAllocationDialog(type);
+    final draft = await _pickAllocation(type);
     if (draft == null) return;
 
     Tag selectedTag;
@@ -241,153 +249,30 @@ class _DayDeltaTaggingSheetState extends State<DayDeltaTaggingSheet> {
     await _persistNow();
   }
 
-  Future<_AllocationDraft?> _showAddAllocationDialog(TagType type) async {
+  Future<_AllocationDraft?> _pickAllocation(TagType type) async {
     final tags = (type == TagType.income ? _incomeTags : _expenseTags)
         .where((t) => t.name.trim().toLowerCase() != 'others')
         .toList();
-    int? selectedTagId = tags.isNotEmpty ? tags.first.id : null;
-    bool addingNew = tags.isEmpty;
-    final existingForType = type == TagType.income
-        ? _incomeManual
-        : _expenseManual;
-    double? amount = selectedTagId == null
-        ? null
-        : existingForType[selectedTagId];
-    final categoryController = TextEditingController();
+    final existing = type == TagType.income ? _incomeManual : _expenseManual;
+    final usage = await _storage.tagUsageCounts();
+    if (!mounted) return null;
 
-    return showDialog<_AllocationDraft>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setLocal) => AlertDialog(
-          title: Text(type == TagType.income ? 'Add Income' : 'Add Expense'),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Category',
-                  style: Theme.of(ctx).textTheme.labelMedium?.copyWith(
-                    color: const Color(0xFF6B7280),
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    ...tags.map(
-                      (tag) => ChoiceChip(
-                        label: Text(tag.name),
-                        selected: !addingNew && selectedTagId == tag.id,
-                        onSelected: (_) {
-                          setLocal(() {
-                            addingNew = false;
-                            selectedTagId = tag.id;
-                            // Reuse existing value when this category is already used.
-                            amount = existingForType[tag.id];
-                          });
-                        },
-                      ),
-                    ),
-                    ActionChip(
-                      label: const Text('New'),
-                      avatar: const Icon(Icons.add, size: 16),
-                      onPressed: () {
-                        setLocal(() {
-                          addingNew = true;
-                          selectedTagId = null;
-                          amount = null;
-                        });
-                      },
-                    ),
-                  ],
-                ),
-                if (addingNew) ...[
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: categoryController,
-                    decoration: const InputDecoration(
-                      labelText: 'New category name',
-                    ),
-                    autofocus: true,
-                  ),
-                ],
-                const SizedBox(height: 16),
-                InkWell(
-                  borderRadius: BorderRadius.circular(12),
-                  onTap: () async {
-                    final v = await showAmountCalculatorSheet(
-                      ctx,
-                      title: 'Amount',
-                      prefixText: type == TagType.income ? '+' : '-',
-                      initialValue: amount,
-                      allowZero: false,
-                    );
-                    if (v == null) return;
-                    setLocal(() => amount = v);
-                  },
-                  child: InputDecorator(
-                    decoration: InputDecoration(
-                      labelText: 'Amount',
-                      border: const OutlineInputBorder(),
-                      prefixText: type == TagType.income ? '+' : '-',
-                    ),
-                    child: amount == null
-                        ? Text(
-                            'Tap to enter',
-                            style: TextStyle(
-                              color: Theme.of(ctx).hintColor,
-                              fontWeight: FontWeight.w800,
-                            ),
-                          )
-                        : ObscurableAmount(
-                            amount: amount!.toStringAsFixed(2),
-                            visible: widget.showAmounts,
-                            style: Theme.of(ctx).textTheme.bodyLarge?.copyWith(
-                              fontWeight: FontWeight.w800,
-                            ),
-                          ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(),
-              child: const Text('Cancel'),
-            ),
-            ElevatedButton(
-              onPressed: () {
-                final parsed = amount;
-                if (parsed == null || parsed <= 0) return;
-
-                if (addingNew) {
-                  final name = categoryController.text.trim();
-                  if (name.isEmpty) return;
-                  Navigator.of(ctx).pop(
-                    _AllocationDraft(amount: parsed, newCategoryName: name),
-                  );
-                  return;
-                }
-
-                if (selectedTagId == null) return;
-                Navigator.of(
-                  ctx,
-                ).pop(_AllocationDraft(amount: parsed, tagId: selectedTagId));
-              },
-              child: Text(
-                (!addingNew &&
-                        selectedTagId != null &&
-                        existingForType.containsKey(selectedTagId))
-                    ? 'Update'
-                    : 'Add',
-              ),
-            ),
-          ],
+    final result = await Navigator.of(context).push<CategoryAllocationResult>(
+      MaterialPageRoute(
+        builder: (_) => CategoryAllocationPage(
+          type: type,
+          categories: tags,
+          usageByTagId: usage,
+          existingAmounts: Map<int, double>.from(existing),
+          showAmounts: widget.showAmounts,
         ),
       ),
+    );
+    if (result == null) return null;
+    return _AllocationDraft(
+      amount: result.amount,
+      tagId: result.tagId,
+      newCategoryName: result.newCategoryName,
     );
   }
 
@@ -441,8 +326,8 @@ class _DayDeltaTaggingSheetState extends State<DayDeltaTaggingSheet> {
   }
 
   Widget _buildSummaryHeader() {
-    final netPositive = widget.showAmounts && widget.delta >= 0;
-    final netNegative = widget.showAmounts && widget.delta < 0;
+    final netPositive = widget.showAmounts && _shownNet > 0;
+    final netNegative = widget.showAmounts && _shownNet < 0;
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(24, 16, 24, 12),
@@ -462,7 +347,7 @@ class _DayDeltaTaggingSheetState extends State<DayDeltaTaggingSheet> {
             children: [
               _pill(
                 label: widget.showAmounts
-                    ? 'Net: ${_fmtSigned(widget.delta)}'
+                    ? 'Net: ${_fmtSigned(_shownNet)}'
                     : 'Net: $kHiddenAmount',
                 bg: netPositive
                     ? const Color(0xFFE8F5E9)

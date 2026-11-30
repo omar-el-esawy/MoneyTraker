@@ -12,6 +12,7 @@ import 'package:money_traker/pages/goals/goals_page.dart';
 import 'package:money_traker/pages/goals/logic/goal_engine.dart';
 import 'package:money_traker/pages/widgets/amount_calculator_sheet.dart';
 import 'package:money_traker/pages/total_money/quick_adjustment_details_page.dart';
+import 'package:money_traker/pages/total_money/transfer_details_page.dart';
 import 'package:money_traker/pages/total_money/source_history_page.dart';
 import 'package:money_traker/tour/app_tour.dart';
 
@@ -41,7 +42,12 @@ class TotalMoneyPage extends StatefulWidget {
     DateTime? effectiveDate,
   })
   onQuickSubtract;
-  final Future<void> Function(String fromSource, String toSource, double amount)
+  final Future<void> Function(
+    String fromSource,
+    String toSource,
+    double amount, {
+    DateTime? effectiveDate,
+  })
   onTransfer;
 
   final Mission? mission;
@@ -67,13 +73,6 @@ class TotalMoneyPage extends StatefulWidget {
 
   @override
   State<TotalMoneyPage> createState() => _TotalMoneyPageState();
-}
-
-class _TransferDraft {
-  final String toSource;
-  final double amount;
-
-  const _TransferDraft({required this.toSource, required this.amount});
 }
 
 class _QuickAdjustmentDraft {
@@ -623,6 +622,7 @@ class _TotalMoneyPageState extends State<TotalMoneyPage> {
 
     final type = isAdd ? TagType.income : TagType.expense;
     final tags = await _storage.getTags(type: type);
+    final usage = await _storage.tagUsageCounts();
     if (!context.mounted) return null;
 
     final details = await Navigator.of(context)
@@ -633,6 +633,7 @@ class _TotalMoneyPageState extends State<TotalMoneyPage> {
               sourceName: sourceName,
               amount: amount,
               categories: tags,
+              usageByTagId: usage,
             ),
           ),
         );
@@ -827,58 +828,45 @@ class _TotalMoneyPageState extends State<TotalMoneyPage> {
     required String fromSource,
     required double fromCurrentAmount,
   }) async {
-    final targets =
-        widget.moneySources.keys.where((k) => k != fromSource).toList()..sort();
+    final targets = widget.moneySources.keys.where((k) => k != fromSource);
     if (targets.isEmpty) return null;
 
-    String toSource = targets.first;
+    final amount = await showAmountCalculatorSheet(
+      context,
+      title: 'Transfer amount',
+      maxAmount: fromCurrentAmount,
+      allowZero: false,
+      announceMax: widget.showAmounts,
+    );
+    if (amount == null || !context.mounted) return false;
 
-    final res = await showDialog<_TransferDraft>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Transfer'),
-        content: StatefulBuilder(
-          builder: (ctx, setLocal) => DropdownButtonFormField<String>(
-            initialValue: toSource,
-            decoration: const InputDecoration(labelText: 'To'),
-            items: targets
-                .map((s) => DropdownMenuItem(value: s, child: Text(s)))
-                .toList(),
-            onChanged: (v) {
-              if (v == null) return;
-              setLocal(() => toSource = v);
-            },
-          ),
+    final details = await Navigator.of(context).push<TransferDetailsResult>(
+      MaterialPageRoute(
+        builder: (_) => TransferDetailsPage(
+          fromSource: fromSource,
+          amount: amount,
+          targets: {
+            for (final name in targets) name: widget.moneySources[name] ?? 0,
+          },
+          showAmounts: widget.showAmounts,
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('Cancel'),
-          ),
-          ElevatedButton(
-            onPressed: () async {
-              final amount = await showAmountCalculatorSheet(
-                ctx,
-                title: 'Amount',
-                maxAmount: fromCurrentAmount,
-                allowZero: false,
-                announceMax: widget.showAmounts,
-              );
-              if (amount == null) return;
-              if (!ctx.mounted) return;
-              Navigator.of(
-                ctx,
-              ).pop(_TransferDraft(toSource: toSource, amount: amount));
-            },
-            child: const Text('Enter amount'),
-          ),
-        ],
       ),
     );
+    if (details == null) return false;
 
-    if (res == null) return false;
+    final now = DateTime.now();
+    final isToday =
+        details.selectedDate.year == now.year &&
+        details.selectedDate.month == now.month &&
+        details.selectedDate.day == now.day;
+
     try {
-      await widget.onTransfer(fromSource, res.toSource, res.amount);
+      await widget.onTransfer(
+        fromSource,
+        details.toSource,
+        amount,
+        effectiveDate: isToday ? null : details.selectedDate,
+      );
       if (context.mounted) {
         ScaffoldMessenger.of(
           context,

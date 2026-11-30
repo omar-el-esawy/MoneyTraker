@@ -4,7 +4,6 @@ import 'package:money_traker/model/total_money_day_delta_entry.dart';
 import 'package:money_traker/store/money_storage.dart';
 import 'widget/history_chart.dart';
 import 'package:money_traker/constants/app_constants.dart';
-import 'logic/history_logic.dart';
 import '../widgets/note_popup.dart';
 import 'widget/compare_delta_chart.dart';
 import 'day_delta_tagging_sheet.dart';
@@ -71,6 +70,15 @@ class _HistoryPageState extends State<HistoryPage> {
     setState(() => _deltaSummariesByDayId = summaries);
   }
 
+  /// Later days show today minus yesterday.
+  /// The first day shows only the categories the user saved. No categories is 0.
+  double _shownDelta(int sortedIndex, TotalMoneyDay day) {
+    if (sortedIndex > 0) return dayDelta(_historyDays, sortedIndex);
+    final summary = day.id == null ? null : _deltaSummariesByDayId[day.id!];
+    if (summary == null) return 0;
+    return summary.totalIncome - summary.totalExpenses;
+  }
+
   DateTime _dateOnly(DateTime d) => DateTime(d.year, d.month, d.day);
 
   String _formatDateShort(DateTime date) {
@@ -128,11 +136,7 @@ class _HistoryPageState extends State<HistoryPage> {
       return;
     }
 
-    // For the very first day there is no previous snapshot, so use its full
-    // total as the baseline delta to enable category tagging.
-    final delta = sortedIndex == 0
-        ? day.totalAmount
-        : dayDelta(_historyDays, sortedIndex);
+    final delta = _shownDelta(sortedIndex, day);
 
     await showModalBottomSheet<void>(
       context: context,
@@ -143,6 +147,7 @@ class _HistoryPageState extends State<HistoryPage> {
         delta: delta,
         entryDate: day.date,
         showAmounts: widget.showAmounts,
+        autoBalance: sortedIndex != 0,
       ),
     );
 
@@ -406,19 +411,12 @@ class _HistoryPageState extends State<HistoryPage> {
                       (_pickedFirstIndex == sortedIndex) ||
                       (_pickedSecondIndex == sortedIndex);
 
+                  final delta = _shownDelta(sortedIndex, item);
                   Color amountColor = _cardOnSurface(context);
-                  if (widget.showAmounts &&
-                      _historyDays.length > 1 &&
-                      index < _historyDays.length - 1) {
-                    final prev = _historyDays[_historyDays.length - index - 2];
-                    final change = getChangeType(prev, item);
-                    if (change == ChangeType.increase) {
-                      amountColor = AppConstants.accentColor;
-                    } else if (change == ChangeType.decrease) {
-                      amountColor = AppConstants.errorColor;
-                    } else {
-                      amountColor = _cardOnSurface(context);
-                    }
+                  if (widget.showAmounts && delta.abs() > 0.0000001) {
+                    amountColor = delta > 0
+                        ? AppConstants.accentColor
+                        : AppConstants.errorColor;
                   }
 
                   // Make date compact (no time) to reduce clutter.
@@ -429,8 +427,7 @@ class _HistoryPageState extends State<HistoryPage> {
                   final timeText =
                       '${date.hour.toString().padLeft(2, '0')}:${date.minute.toString().padLeft(2, '0')}';
 
-                  final delta = dayDelta(_historyDays, sortedIndex);
-                  final bool showDelta = !_compareMode && sortedIndex > 0;
+                  final bool showDelta = !_compareMode;
                   final summary = item.id == null
                       ? null
                       : _deltaSummariesByDayId[item.id!];

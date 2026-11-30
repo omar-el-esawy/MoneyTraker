@@ -3,11 +3,13 @@ import 'package:money_traker/domain/entities/transaction_entity.dart';
 import 'package:money_traker/model/tag.dart';
 import 'package:money_traker/services/category_suggestions.dart';
 import 'package:money_traker/services/inbox_logic.dart';
+import 'package:money_traker/services/notification_service.dart';
 
 TransactionEntity _tx({
   required int id,
   required TransactionType type,
   int? categoryTagId,
+  double? categoryAmount,
   String bank = 'CIB',
 }) {
   return TransactionEntity(
@@ -18,6 +20,7 @@ TransactionEntity _tx({
     date: DateTime(2026, 10, id),
     rawSms: 'Purchase at the market for 150',
     categoryTagId: categoryTagId,
+    categoryAmount: categoryAmount,
   );
 }
 
@@ -117,6 +120,82 @@ void main() {
     expect(plan.items.single.needsCategory, isFalse);
     expect(plan.items.single.suggestions, isEmpty);
     expect(plan.items.single.debit, isFalse);
+    expect(plan.items.single.refunded, isFalse);
+  });
+
+  test('an automatic category stays visible so it can be changed', () {
+    final plan = planBankArrivals(
+      seeded: true,
+      seenIds: const {},
+      items: const [],
+      transactions: [
+        _tx(
+          id: 6,
+          type: TransactionType.debit,
+          categoryTagId: 4,
+          categoryAmount: 100,
+        ),
+      ],
+      suggestionsFor: (_) => const [],
+      categoryNameFor: (_) => 'Uber',
+      now: now,
+    );
+
+    final notice = plan.items.single;
+    expect(notice.needsCategory, isFalse);
+    expect(notice.refunded, isFalse);
+    expect(notice.chosenName, 'Uber');
+    expect(refundCategoryType(notice), TagType.income);
+    final changed = chooseInboxCategory(notice, 'Food');
+    expect(changed.chosenName, 'Food');
+    expect(changed.refunded, isFalse);
+    final refunded = chooseInboxRefund(changed, 'Uber');
+    expect(refunded.refunded, isTrue);
+    expect(refunded.chosenName, 'Uber');
+  });
+
+  test('a refunded transfer says which category the money came back from', () {
+    final plan = planBankArrivals(
+      seeded: true,
+      seenIds: const {},
+      items: const [],
+      transactions: [
+        _tx(
+          id: 8,
+          type: TransactionType.credit,
+          categoryTagId: 7,
+          categoryAmount: -50,
+        ),
+      ],
+      suggestionsFor: (_) => const [],
+      categoryNameFor: (_) => 'Uber',
+      now: now,
+    );
+
+    final notice = plan.items.single;
+    expect(notice.refunded, isTrue);
+    expect(notice.chosenName, 'Uber');
+    expect(notice.needsCategory, isFalse);
+    expect(
+      inboxCategoryStatus(
+        arabic: false,
+        chosenName: notice.chosenName,
+        refunded: notice.refunded,
+      ),
+      'Refunded from Uber',
+    );
+    expect(
+      inboxCategoryStatus(
+        arabic: true,
+        chosenName: notice.chosenName,
+        refunded: notice.refunded,
+      ),
+      'اترجعت من Uber',
+    );
+    expect(
+      InboxItem.fromJson(notice.toJson()).refunded,
+      isTrue,
+    );
   });
 
   test(
@@ -288,5 +367,32 @@ void main() {
     expect(categoryTypeFor(expense), TagType.expense);
     expect(categoryTypeFor(credited), TagType.income);
     expect(categoryTypeFor(update), isNull);
+  });
+
+  test('the phone notification names a refund', () {
+    final refund = TransactionEntity(
+      id: 4,
+      bank: 'CIB',
+      amount: 50,
+      type: TransactionType.credit,
+      date: DateTime(2026, 11, 2),
+      rawSms: 'Credited 50 from UBER',
+      categoryTagId: 7,
+      categoryAmount: -50,
+    );
+    final deposit = TransactionEntity(
+      id: 5,
+      bank: 'CIB',
+      amount: 50,
+      type: TransactionType.credit,
+      date: DateTime(2026, 11, 2),
+      rawSms: 'Credited 50',
+    );
+
+    expect(
+      syncNotificationAction(refund, categoryNames: const {7: 'Uber'}),
+      'استرداد من Uber',
+    );
+    expect(syncNotificationAction(deposit), 'إيداع');
   });
 }

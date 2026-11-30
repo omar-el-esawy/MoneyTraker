@@ -7,6 +7,7 @@ import 'package:telephony/telephony.dart';
 
 import 'package:money_traker/data/database_helper.dart';
 import 'package:money_traker/domain/entities/transaction_entity.dart';
+import 'package:money_traker/services/manual_category_guard.dart';
 import 'package:money_traker/services/sms_feature_store.dart';
 import 'package:money_traker/services/sms_category_applier.dart';
 import 'package:money_traker/services/sms_source_applier.dart';
@@ -598,8 +599,10 @@ class SmsTemplateSyncService {
     required String body,
     required bool debit,
   }) async {
-    if (transaction.id == null || transaction.amount <= 0) return;
+    final id = transaction.id;
+    if (id == null || transaction.amount <= 0) return;
     try {
+      if ((await ManualCategoryGuard.ids()).contains(id)) return;
       final rules = await _db.getSmsCategoryRules(bankId: bankId);
       if (rules.isEmpty) return;
       final tags = await _moneyStorage.getTags();
@@ -610,6 +613,19 @@ class SmsTemplateSyncService {
         tags: tags,
       );
       if (choice == null) return;
+      if (choice.reduces) {
+        final tagId = choice.tag.id;
+        final opening = tagId == null
+            ? <DateTime, double>{}
+            : await _moneyStorage.amountsForTag(tagId);
+        await TransactionCategoryAssigner.instance.refund(
+          transaction: transaction,
+          name: choice.tag.name,
+          type: choice.tag.type,
+          opening: opening,
+        );
+        return;
+      }
       await TransactionCategoryAssigner.instance.assign(
         transaction: transaction,
         name: choice.tag.name,
@@ -631,7 +647,7 @@ class SmsTemplateSyncService {
       final reverted = await SmsSourceApplier.instance.applySignedDelta(
         sourceId: application.sourceId,
         delta: -application.delta,
-        date: DateTime.now(),
+        date: application.occurredAt,
         note: 'Undo SMS Templates • ${application.bankName}',
       );
       if (!reverted) {

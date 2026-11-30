@@ -137,12 +137,38 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     }
   }
 
-  Future<void> _openCategoryPicker(InboxItem item) async {
+  Future<void> _refund(InboxItem item, RefundTarget target) async {
+    if (_savingId != null) return;
+    setState(() => _savingId = item.id);
+    try {
+      await InboxStore.instance.refundOnDay(item.id, target);
+    } catch (e) {
+      debugPrint('Refund failed: $e');
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            _arabic
+                ? 'التصنيف ده مفيهوش مبلغ كفاية في اليوم ده.'
+                : 'That category does not have enough on that day.',
+          ),
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _savingId = null);
+    }
+  }
+
+  Future<void> _openCategoryPicker(
+    InboxItem item, {
+    bool startAsRefund = false,
+  }) async {
     if (_savingId != null) return;
     final type = categoryTypeFor(item);
     if (type == null) return;
     try {
       final categories = await InboxStore.instance.categoriesFor(item);
+      final refunds = await InboxStore.instance.refundTargets(item);
       if (!mounted) return;
       final choice = await showModalBottomSheet<_CategoryChoice>(
         context: context,
@@ -152,12 +178,16 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
           arabic: _arabic,
           type: type,
           categories: categories,
+          refunds: refunds,
           currentName: item.chosenName,
+          startAsRefund: startAsRefund,
         ),
       );
       if (!mounted || choice == null) return;
       if (choice.clear) {
         await _clearCategory(item);
+      } else if (choice.refund != null) {
+        await _refund(item, choice.refund!);
       } else if (choice.category != null) {
         await _choose(item, choice.category!);
       }
@@ -296,17 +326,21 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
             style: Theme.of(context).textTheme.bodyMedium,
           ),
         ],
-        if (item.chosenName != null) ...[
+        if (item.refunded || item.chosenName != null) ...[
           const SizedBox(height: 10),
           Row(
             children: [
               Expanded(
                 child: Text(
-                  arabic
-                      ? 'اتحفظت في ${item.chosenName}'
-                      : 'Saved in ${item.chosenName}',
+                  inboxCategoryStatus(
+                    arabic: arabic,
+                    chosenName: item.chosenName,
+                    refunded: item.refunded,
+                  ),
                   style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                    color: AppConstants.primaryColor,
+                    color: item.refunded
+                        ? AppConstants.accentColor
+                        : AppConstants.primaryColor,
                   ),
                 ),
               ),
@@ -363,6 +397,13 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                 label: Text(arabic ? 'تصنيف مخصص' : 'Custom category'),
                 onPressed: _savingId == null
                     ? () => _openCategoryPicker(item)
+                    : null,
+              ),
+              ActionChip(
+                avatar: const Icon(Icons.undo, size: 18),
+                label: Text(arabic ? 'استرداد' : 'Refund'),
+                onPressed: _savingId == null
+                    ? () => _openCategoryPicker(item, startAsRefund: true)
                     : null,
               ),
               ActionChip(
@@ -442,24 +483,38 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
 
 class _CategoryChoice {
   final SuggestedCategory? category;
+  final RefundTarget? refund;
   final bool clear;
 
-  const _CategoryChoice.category(this.category) : clear = false;
+  const _CategoryChoice.category(this.category)
+    : refund = null,
+      clear = false;
 
-  const _CategoryChoice.clear() : category = null, clear = true;
+  const _CategoryChoice.refund(this.refund)
+    : category = null,
+      clear = false;
+
+  const _CategoryChoice.clear()
+    : category = null,
+      refund = null,
+      clear = true;
 }
 
 class _CategoryPicker extends StatefulWidget {
   final bool arabic;
   final TagType type;
   final List<SuggestedCategory> categories;
+  final List<RefundTarget> refunds;
   final String? currentName;
+  final bool startAsRefund;
 
   const _CategoryPicker({
     required this.arabic,
     required this.type,
     required this.categories,
+    required this.refunds,
     this.currentName,
+    this.startAsRefund = false,
   });
 
   @override
@@ -469,11 +524,34 @@ class _CategoryPicker extends StatefulWidget {
 class _CategoryPickerState extends State<_CategoryPicker> {
   final _name = TextEditingController();
   String? _error;
+  late bool _refunding;
+  DateTime? _refundDay;
+
+  @override
+  void initState() {
+    super.initState();
+    _refunding = widget.startAsRefund;
+  }
 
   @override
   void dispose() {
     _name.dispose();
     super.dispose();
+  }
+
+  Map<DateTime, List<RefundTarget>> get _refundsByDay {
+    final grouped = <DateTime, List<RefundTarget>>{};
+    for (final target in widget.refunds) {
+      grouped.putIfAbsent(target.day, () => []).add(target);
+    }
+    return grouped;
+  }
+
+  String _dayLabel(DateTime day) {
+    final y = day.year.toString().padLeft(4, '0');
+    final m = day.month.toString().padLeft(2, '0');
+    final d = day.day.toString().padLeft(2, '0');
+    return '$y-$m-$d';
   }
 
   void _saveCustom() {
@@ -493,6 +571,66 @@ class _CategoryPickerState extends State<_CategoryPicker> {
     );
   }
 
+  Widget _refundBody(bool arabic) {
+    final days = _refundsByDay;
+    final selected = _refundDay;
+    final categories = selected == null
+        ? const <RefundTarget>[]
+        : days[selected] ?? const <RefundTarget>[];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          arabic
+              ? 'اختار اليوم، وبعدين التصنيف اللي في اليوم ده.'
+              : 'Choose the day, then the category on that day.',
+          style: Theme.of(context).textTheme.bodyMedium,
+        ),
+        const SizedBox(height: 12),
+        if (days.isEmpty)
+          Text(
+            arabic
+                ? 'مفيش يوم فيه تصنيف يرجع له المبلغ.'
+                : 'No day has a category this amount can refund.',
+            style: Theme.of(context).textTheme.bodyMedium,
+          )
+        else ...[
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final day in days.keys)
+                ChoiceChip(
+                  label: Text(_dayLabel(day)),
+                  selected: selected == day,
+                  onSelected: (_) => setState(() => _refundDay = day),
+                ),
+            ],
+          ),
+          if (selected != null) ...[
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final target in categories)
+                  ActionChip(
+                    label: Text(
+                      '${target.name} · ${target.amount.toStringAsFixed(2)}',
+                    ),
+                    onPressed: () => Navigator.pop(
+                      context,
+                      _CategoryChoice.refund(target),
+                    ),
+                  ),
+              ],
+            ),
+          ],
+        ],
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final arabic = widget.arabic;
@@ -508,11 +646,29 @@ class _CategoryPickerState extends State<_CategoryPicker> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Text(
-                current == null
+                _refunding
+                    ? (arabic ? 'استرداد' : 'Refund')
+                    : current == null
                     ? (arabic ? 'اختار تصنيف' : 'Choose a category')
                     : (arabic ? 'غيّر التصنيف' : 'Change category'),
                 style: Theme.of(context).textTheme.titleMedium,
               ),
+              const SizedBox(height: 8),
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: TextButton(
+                  onPressed: () => setState(() {
+                    _refunding = !_refunding;
+                    _refundDay = null;
+                  }),
+                  child: Text(
+                    _refunding
+                        ? (arabic ? 'تصنيف عادي' : 'Normal category')
+                        : (arabic ? 'ده استرداد' : 'This is a refund'),
+                  ),
+                ),
+              ),
+              if (_refunding) _refundBody(arabic) else ...[
               if (current != null) ...[
                 const SizedBox(height: 8),
                 Text(
@@ -572,6 +728,7 @@ class _CategoryPickerState extends State<_CategoryPicker> {
                 ),
                 child: Text(arabic ? 'حفظ' : 'Save'),
               ),
+              ],
             ],
           ),
         ),

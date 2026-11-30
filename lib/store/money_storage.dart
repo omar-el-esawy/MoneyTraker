@@ -395,7 +395,7 @@ class MoneyStorage {
     String? note,
   }) async {
     final db = await database;
-    return db.transaction((txn) async {
+    final result = await db.transaction((txn) async {
       final existingRows = await txn.query(
         'money_source_changes',
         where: 'operationKey = ?',
@@ -467,6 +467,10 @@ class MoneyStorage {
         delta: delta,
       );
     });
+    if (result != null && result.newlyApplied) {
+      await rebuildAutoBalanceFromDate(date);
+    }
+    return result;
   }
 
   Future<MoneySourceDeltaResult?> sourceDeltaForOperation(
@@ -551,6 +555,7 @@ class MoneyStorage {
     await db.transaction(
       (txn) => _applyAmountDeltaToHistoryTxn(txn, effectiveDate, delta),
     );
+    await rebuildAutoBalanceFromDate(effectiveDate);
   }
 
   Future<void> _applyAmountDeltaToHistoryTxn(
@@ -787,6 +792,69 @@ class MoneyStorage {
     return out;
   }
 
+  /// Rewrites Others for [date] and the next saved day.
+  /// Changing one total can change the following day's difference.
+  Future<void> rebuildAutoBalanceFromDate(DateTime date) async {
+    final days = await getTotalMoneyDays();
+    days.sort((a, b) => a.date.compareTo(b.date));
+    final index = days.indexWhere(
+      (day) =>
+          day.date.year == date.year &&
+          day.date.month == date.month &&
+          day.date.day == date.day,
+    );
+    if (index < 0) return;
+    final dayId = days[index].id;
+    if (dayId != null) await rebuildAutoBalanceForDay(dayId);
+    if (index + 1 >= days.length) return;
+    final nextId = days[index + 1].id;
+    if (nextId != null) await rebuildAutoBalanceForDay(nextId);
+  }
+
+  /// Removes automatic Others from a day and keeps the categories the user saved.
+  Future<void> clearAutoBalanceForDay(int dayId) async {
+    final rows = await getDeltaEntriesForDayDetailed(dayId);
+    final snap = <int, double>{};
+    for (final row in rows) {
+      if (((row['autoBalanced'] as num?) ?? 0) > 0) continue;
+      final amount = ((row['amount'] as num?) ?? 0).toDouble();
+      if (amount <= 0.0000001) continue;
+      final tagId = row['tagId'] as int;
+      snap[tagId] = (snap[tagId] ?? 0) + amount;
+    }
+    await replaceDeltaEntriesForDay(dayId: dayId, tagIdToAmount: snap);
+  }
+
+  /// Writes the auto-balance Others rows for one day from its current total.
+  /// Named categories stay. A day with no categories still gets Others.
+  Future<void> rebuildAutoBalanceForDay(int dayId) async {
+    final days = await getTotalMoneyDays();
+    days.sort((a, b) => a.date.compareTo(b.date));
+    final index = days.indexWhere((day) => day.id == dayId);
+    if (index < 0) return;
+    if (index == 0) {
+      await clearAutoBalanceForDay(dayId);
+      return;
+    }
+    final delta = days[index].totalAmount - days[index - 1].totalAmount;
+    final rows = await getDeltaEntriesForDayDetailed(dayId);
+    final incomeOthers = await ensureTag(name: 'Others', type: TagType.income);
+    final expenseOthers = await ensureTag(
+      name: 'Others',
+      type: TagType.expense,
+    );
+    if (incomeOthers.id == null || expenseOthers.id == null) return;
+    await _reconcileOneDay(
+      dayId: dayId,
+      delta: delta,
+      rows: [
+        for (final row in rows) Map<String, Object?>.from(row),
+      ],
+      incomeOthersId: incomeOthers.id!,
+      expenseOthersId: expenseOthers.id!,
+    );
+  }
+
   /// Rewrites each day's income and expense tags so they match that day's
   /// current money change. Adding money and then removing it clears the tag.
   Future<void> reconcileTaggedDays(List<TotalMoneyDay> days) async {
@@ -806,7 +874,6 @@ class MoneyStorage {
       JOIN tags t ON t.id = e.tagId
       WHERE e.dayId IN ($placeholders)
     ''', ids);
-    if (rows.isEmpty) return;
 
     final byDay = <int, List<Map<String, Object?>>>{};
     for (final row in rows) {
@@ -820,12 +887,15 @@ class MoneyStorage {
     );
     if (incomeOthers.id == null || expenseOthers.id == null) return;
 
-    for (var i = 1; i < sorted.length; i++) {
+    for (var i = 0; i < sorted.length; i++) {
       final day = sorted[i];
       final dayId = day.id;
       if (dayId == null) continue;
-      final existing = byDay[dayId];
-      if (existing == null || existing.isEmpty) continue;
+      if (i == 0) {
+        await clearAutoBalanceForDay(dayId);
+        continue;
+      }
+      final existing = byDay[dayId] ?? const <Map<String, Object?>>[];
       final delta = day.totalAmount - sorted[i - 1].totalAmount;
       await _reconcileOneDay(
         dayId: dayId,
@@ -852,6 +922,7 @@ class MoneyStorage {
       final amount = ((row['amount'] as num?) ?? 0).toDouble();
       if (amount <= eps) continue;
       final tagId = row['tagId'] as int;
+      if (tagId == incomeOthersId || tagId == expenseOthersId) continue;
       manual[tagId] = (manual[tagId] ?? 0) + amount;
       manualType[tagId] = row['tagType'] as String? ?? TagType.expense.dbValue;
     }
@@ -876,11 +947,11 @@ class MoneyStorage {
     final snap = Map<int, double>.from(manual);
     final autoIds = <int>{};
     if (autoIncome > eps) {
-      snap[incomeOthersId] = (snap[incomeOthersId] ?? 0) + autoIncome;
+      snap[incomeOthersId] = autoIncome;
       autoIds.add(incomeOthersId);
     }
     if (autoExpense > eps) {
-      snap[expenseOthersId] = (snap[expenseOthersId] ?? 0) + autoExpense;
+      snap[expenseOthersId] = autoExpense;
       autoIds.add(expenseOthersId);
     }
     await replaceDeltaEntriesForDay(
@@ -941,9 +1012,9 @@ class MoneyStorage {
     return null;
   }
 
-  /// Adds [delta] to one category on that day.
-  /// If the day already has an auto-balanced "Others" row, rebuild it so the
-  /// new category does not sit on top of the old remainder.
+  /// Adds [delta] to one category on that day, then rewrites Others
+  /// so the day still matches its change. The first category on a day
+  /// creates Others too.
   Future<void> adjustCategorizedAmount({
     required DateTime date,
     required int tagId,
@@ -953,115 +1024,19 @@ class MoneyStorage {
     final dayId = await dayIdFor(date);
     if (dayId == null) return;
 
-    final rows = await getDeltaEntriesForDayDetailed(dayId);
-    final hasAuto = rows.any((row) => ((row['autoBalanced'] as num?) ?? 0) > 0);
-    if (!hasAuto) {
-      var current = 0.0;
-      for (final row in rows) {
-        if (row['tagId'] == tagId) {
-          current += ((row['amount'] as num?) ?? 0).toDouble();
-        }
-      }
-      final next = current + delta;
-      await upsertDeltaEntry(
-        dayId: dayId,
-        tagId: tagId,
-        amount: next < 0 ? 0 : next,
-        autoBalanced: false,
-      );
-      return;
-    }
-
-    final days = await getTotalMoneyDays();
-    days.sort((a, b) => a.date.compareTo(b.date));
-    final index = days.indexWhere((day) => day.id == dayId);
-    if (index < 0) return;
-    final dayDelta = index == 0
-        ? days[index].totalAmount
-        : days[index].totalAmount - days[index - 1].totalAmount;
-
-    final manual = <int, double>{};
-    final manualType = <int, String>{};
+    final rows = await getDeltaEntriesForDay(dayId);
+    var current = 0.0;
     for (final row in rows) {
-      if (((row['autoBalanced'] as num?) ?? 0) > 0) continue;
-      final id = row['tagId'] as int;
-      final amount = ((row['amount'] as num?) ?? 0).toDouble();
-      if (amount <= 0.0000001) continue;
-      manual[id] = amount;
-      manualType[id] = row['tagType'] as String? ?? TagType.expense.dbValue;
+      if (row.tagId == tagId && !row.autoBalanced) current += row.amount;
     }
-
-    var manualIncome = 0.0;
-    var manualExpense = 0.0;
-    for (final entry in manual.entries) {
-      if (manualType[entry.key] == TagType.income.dbValue) {
-        manualIncome += entry.value;
-      } else {
-        manualExpense += entry.value;
-      }
-    }
-
-    final old = manual[tagId] ?? 0;
-    if (old > 0) {
-      if (manualType[tagId] == TagType.income.dbValue) {
-        manualIncome -= old;
-      } else {
-        manualExpense -= old;
-      }
-    }
-    final next = old + delta;
-    String? nextType = manualType[tagId];
-    if (next > 0.0000001) {
-      final tags = await getTags();
-      for (final tag in tags) {
-        if (tag.id == tagId) nextType = tag.type.dbValue;
-      }
-      nextType ??= TagType.expense.dbValue;
-      manual[tagId] = next;
-      manualType[tagId] = nextType;
-      if (nextType == TagType.income.dbValue) {
-        manualIncome += next;
-      } else {
-        manualExpense += next;
-      }
-    } else {
-      manual.remove(tagId);
-    }
-
-    final autoBalance = calculateDayDeltaAutoBalance(
-      delta: dayDelta,
-      manualIncome: manualIncome,
-      manualExpenses: manualExpense,
-    );
-    final autoIncome = autoBalance.income;
-    final autoExpense = autoBalance.expenses;
-    final snap = Map<int, double>.from(manual);
-    final autoIds = <int>{};
-    if (autoIncome > 0.0000001) {
-      final incomeOthers = await ensureTag(
-        name: 'Others',
-        type: TagType.income,
-      );
-      if (incomeOthers.id != null) {
-        snap[incomeOthers.id!] = autoIncome;
-        autoIds.add(incomeOthers.id!);
-      }
-    }
-    if (autoExpense > 0.0000001) {
-      final expenseOthers = await ensureTag(
-        name: 'Others',
-        type: TagType.expense,
-      );
-      if (expenseOthers.id != null) {
-        snap[expenseOthers.id!] = autoExpense;
-        autoIds.add(expenseOthers.id!);
-      }
-    }
-    await replaceDeltaEntriesForDay(
+    final next = current + delta;
+    await upsertDeltaEntry(
       dayId: dayId,
-      tagIdToAmount: snap,
-      autoBalancedTagIds: autoIds,
+      tagId: tagId,
+      amount: next < 0 ? 0 : next,
+      autoBalanced: false,
     );
+    await rebuildAutoBalanceForDay(dayId);
   }
 
   Future<void> upsertDeltaEntry({

@@ -315,12 +315,19 @@ class GoalEngine {
         final day = ordered[i];
         if (!_inCycle(day.date, cycle)) continue;
 
-        final net = i == 0 ? 0.0 : day.total - ordered[i - 1].total;
-        final contribution = goalDayContribution(
-          netChange: net,
-          tags: day.id == null ? const [] : (tagsByDay[day.id] ?? const []),
-          excludedTagIds: excludedIds,
-        );
+        final tags = day.id == null
+            ? const <GoalTaggedAmount>[]
+            : (tagsByDay[day.id] ?? const <GoalTaggedAmount>[]);
+        final GoalDayContribution contribution;
+        if (i == 0) {
+          contribution = _openingDayContribution(tags, excludedIds);
+        } else {
+          contribution = goalDayContribution(
+            netChange: day.total - ordered[i - 1].total,
+            tags: tags,
+            excludedTagIds: excludedIds,
+          );
+        }
         totalIncome += contribution.income;
         totalExpenses += contribution.expense;
         final daily = contribution.deltaFor(goal.direction);
@@ -337,6 +344,24 @@ class GoalEngine {
       totalExpenses: totalExpenses,
       days: points,
     );
+  }
+
+  GoalDayContribution _openingDayContribution(
+    List<GoalTaggedAmount> tags,
+    Set<int> excludedTagIds,
+  ) {
+    var income = 0.0;
+    var expense = 0.0;
+    for (final tag in tags) {
+      if (tag.autoBalanced) continue;
+      if (excludedTagIds.contains(tag.tagId)) continue;
+      if (tag.income) {
+        income += tag.amount;
+      } else {
+        expense += tag.amount;
+      }
+    }
+    return GoalDayContribution(income: income, expense: expense);
   }
 
   Future<List<_DayBucket>> _calendarDays() async {
@@ -425,6 +450,7 @@ class GoalEngine {
     final dropsByDay = <DateTime, double>{};
     var balanceDrops = 0.0;
     final dayIds = <int>[];
+    int? openingDayId;
     for (final row in rows) {
       final id = row['id'] as int;
       final current = (row['totalAmount'] as num).toDouble();
@@ -432,10 +458,9 @@ class GoalEngine {
       final day = DateTime(parsed.year, parsed.month, parsed.day);
       dayIds.add(id);
       var drop = 0.0;
-      if (previous != null) {
-        final delta = current - previous;
-        if (delta < 0) drop = delta.abs();
-      }
+      if (previous == null) openingDayId = id;
+      final delta = previous == null ? 0.0 : current - previous;
+      if (delta < 0) drop = delta.abs();
       previous = current;
       balanceDrops += drop;
       dropsByDay[day] = (dropsByDay[day] ?? 0) + drop;
@@ -447,6 +472,7 @@ class GoalEngine {
     for (final entry in tagsByDay.entries) {
       for (final tag in entry.value) {
         if (tag.income) continue;
+        if (entry.key == openingDayId && tag.autoBalanced) continue;
         taggedExpenses += tag.amount;
         if (excludedIds.contains(tag.tagId)) excludedExpenses += tag.amount;
       }

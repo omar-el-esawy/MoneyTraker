@@ -3,14 +3,14 @@ import 'package:money_traker/model/day_delta_balance.dart';
 
 void main() {
   group('calculateDayDeltaAutoBalance', () {
-    test('positive change does not consume categorized expenses', () {
+    test('positive change keeps categorized expenses and balances them with green Others', () {
       final balance = calculateDayDeltaAutoBalance(
         delta: 200,
         manualIncome: 0,
         manualExpenses: 400,
       );
 
-      expect(balance.income, 200);
+      expect(balance.income, 600);
       expect(balance.expenses, 0);
     });
 
@@ -22,17 +22,39 @@ void main() {
       );
 
       expect(balance.income, 0);
-      expect(balance.expenses, 200);
+      expect(balance.expenses, 600);
     });
 
-    test('manual allocation reduces Others only on the same side', () {
+    test('income larger than the day change becomes expense Others', () {
+      final balance = calculateDayDeltaAutoBalance(
+        delta: 62,
+        manualIncome: 1000,
+        manualExpenses: 0,
+      );
+
+      expect(balance.income, 0);
+      expect(balance.expenses, 938);
+    });
+
+    test('uncategorized income on a rising day is green Others and expenses stay', () {
+      final balance = calculateDayDeltaAutoBalance(
+        delta: 100,
+        manualIncome: 0,
+        manualExpenses: 100,
+      );
+
+      expect(balance.income, 200);
+      expect(balance.expenses, 0);
+    });
+
+    test('manual income reduces green Others and does not change expenses', () {
       final balance = calculateDayDeltaAutoBalance(
         delta: 600,
         manualIncome: 400,
         manualExpenses: 300,
       );
 
-      expect(balance.income, 200);
+      expect(balance.income, 500);
       expect(balance.expenses, 0);
     });
 

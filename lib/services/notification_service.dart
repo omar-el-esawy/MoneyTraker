@@ -23,18 +23,20 @@ class NotificationService {
   Future<void> sendSyncNotification({
     required int newCount,
     required List<TransactionEntity> newTransactions,
+    Map<int, String> categoryNames = const {},
   }) async {
     if (newTransactions.isEmpty) return;
 
     final latest = newTransactions.first;
     final preview =
-        '${latest.type == TransactionType.debit ? 'خصم' : 'إيداع'}'
+        '${syncNotificationAction(latest, categoryNames: categoryNames)}'
         ' ${latest.amount} جنيه — ${latest.bank}';
 
     final expanded = newTransactions
         .map(
           (t) =>
-              '${t.type == TransactionType.debit ? '🔴' : '🟢'} '
+              '${(t.categoryAmount ?? 0) < -0.0001 ? '↩️' : (t.type == TransactionType.debit ? '🔴' : '🟢')} '
+              '${syncNotificationAction(t, categoryNames: categoryNames)} '
               '${t.amount} جنيه — ${t.bank}',
         )
         .join('\n');
@@ -55,5 +57,20 @@ class NotificationService {
       ),
     );
   }
+}
+
+/// The word shown for one bank transfer in the phone notification.
+String syncNotificationAction(
+  TransactionEntity transaction, {
+  Map<int, String> categoryNames = const {},
+}) {
+  if ((transaction.categoryAmount ?? 0) < -0.0001) {
+    final name = transaction.categoryTagId == null
+        ? null
+        : categoryNames[transaction.categoryTagId!]?.trim();
+    if (name != null && name.isNotEmpty) return 'استرداد من $name';
+    return 'استرداد';
+  }
+  return transaction.type == TransactionType.debit ? 'خصم' : 'إيداع';
 }
 

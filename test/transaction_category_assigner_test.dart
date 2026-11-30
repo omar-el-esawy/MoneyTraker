@@ -163,4 +163,200 @@ void main() {
     expect(ledger[1], 0);
     expect(wrote, isTrue);
   });
+
+  test('a refund removes the amount from the category that was already spent', () async {
+    final day = DateTime(2026, 11, 2);
+    final earlier = DateTime(2026, 11, 1);
+    final ledger = <DateTime, double>{earlier: 100};
+    double? saved;
+    final assigner = TransactionCategoryAssigner.testing(
+      ensureTag: ({required name, required type}) async =>
+          Tag(id: 7, name: name, type: type),
+      adjustCategorizedAmount:
+          ({required date, required tagId, required delta}) async {
+            final dayKey = DateTime(date.year, date.month, date.day);
+            ledger[dayKey] = (ledger[dayKey] ?? 0) + delta;
+          },
+      setTransactionCategory: (id, {tagId, amount, allocations}) async {
+        saved = amount;
+        expect(tagId, 7);
+        expect(id, 4);
+      },
+      remember: (id) async => fail('a refund is not a hand-picked category'),
+    );
+
+    final tag = await assigner.refund(
+      transaction: TransactionEntity(
+        id: 4,
+        bank: 'CIB',
+        amount: 50,
+        type: TransactionType.credit,
+        date: DateTime(2026, 11, 2, 9),
+        rawSms: 'Credited 50 from UBER',
+      ),
+      name: 'Uber',
+      type: TagType.expense,
+      opening: {earlier: 100},
+    );
+
+    expect(tag?.name, 'Uber');
+    expect(saved, -50);
+    expect(ledger[earlier], 50);
+    expect(ledger[day], isNull);
+  });
+
+  test('a refund does nothing when that category has no balance', () async {
+    var writes = 0;
+    var adjustments = 0;
+    final assigner = TransactionCategoryAssigner.testing(
+      ensureTag: ({required name, required type}) async =>
+          Tag(id: 7, name: name, type: type),
+      adjustCategorizedAmount:
+          ({required date, required tagId, required delta}) async {
+            adjustments += 1;
+          },
+      setTransactionCategory: (id, {tagId, amount, allocations}) async {
+        writes += 1;
+      },
+      remember: (id) async {},
+    );
+
+    final tag = await assigner.refund(
+      transaction: TransactionEntity(
+        id: 4,
+        bank: 'CIB',
+        amount: 50,
+        type: TransactionType.credit,
+        date: day,
+        rawSms: 'Credited 50 from UBER',
+      ),
+      name: 'Uber',
+      type: TagType.expense,
+      opening: const {},
+    );
+
+    expect(tag, isNull);
+    expect(writes, 0);
+    expect(adjustments, 0);
+  });
+
+  test('refunding the same credit again does not subtract twice', () async {
+    final spentOn = DateTime(2026, 11, 1);
+    final ledger = <DateTime, double>{spentOn: 50};
+    var adjustments = 0;
+    final assigner = TransactionCategoryAssigner.testing(
+      ensureTag: ({required name, required type}) async =>
+          Tag(id: 7, name: name, type: type),
+      adjustCategorizedAmount:
+          ({required date, required tagId, required delta}) async {
+            adjustments += 1;
+          },
+      setTransactionCategory: (id, {tagId, amount, allocations}) async {},
+      remember: (id) async {},
+    );
+
+    final tag = await assigner.refund(
+      transaction: TransactionEntity(
+        id: 4,
+        bank: 'CIB',
+        amount: 50,
+        type: TransactionType.credit,
+        date: DateTime(2026, 11, 2, 9),
+        rawSms: 'Credited 50 from UBER',
+        categoryTagId: 7,
+        categoryAmount: -50,
+        categoryAllocations: encodeCategoryAllocations([
+          SmsCategorySlice(day: spentOn, delta: -50),
+        ]),
+      ),
+      name: 'Uber',
+      type: TagType.expense,
+      opening: {spentOn: 50},
+    );
+
+    expect(tag?.id, 7);
+    expect(adjustments, 0);
+    expect(ledger[spentOn], 50);
+  });
+
+  test('choosing another category replaces a refund', () async {
+    final spentOn = DateTime(2026, 11, 1);
+    final ledger = <int, double>{7: 50, 8: 0};
+    double? saved;
+    final assigner = TransactionCategoryAssigner.testing(
+      ensureTag: ({required name, required type}) async =>
+          Tag(id: name == 'Food' ? 8 : 7, name: name, type: type),
+      adjustCategorizedAmount:
+          ({required date, required tagId, required delta}) async {
+            ledger[tagId] = (ledger[tagId] ?? 0) + delta;
+          },
+      setTransactionCategory: (id, {tagId, amount, allocations}) async {
+        saved = amount;
+        expect(tagId, 8);
+      },
+      remember: (id) async {},
+    );
+
+    await assigner.assign(
+      transaction: TransactionEntity(
+        id: 4,
+        bank: 'CIB',
+        amount: 50,
+        type: TransactionType.credit,
+        date: DateTime(2026, 11, 2),
+        rawSms: 'Credited 50 from UBER',
+        categoryTagId: 7,
+        categoryAmount: -50,
+        categoryAllocations: encodeCategoryAllocations([
+          SmsCategorySlice(day: spentOn, delta: -50),
+        ]),
+      ),
+      name: 'Food',
+      type: TagType.expense,
+    );
+
+    expect(saved, 50);
+    expect(ledger[7], 100);
+    expect(ledger[8], 50);
+  });
+
+  test('a chosen refund reduces only the selected day and category', () async {
+    final day = DateTime(2026, 11, 1);
+    final ledger = <DateTime, double>{day: 80};
+    double? saved;
+    var remembered = false;
+    final assigner = TransactionCategoryAssigner.testing(
+      ensureTag: ({required name, required type}) async =>
+          Tag(id: 7, name: name, type: type),
+      adjustCategorizedAmount:
+          ({required date, required tagId, required delta}) async {
+            final key = DateTime(date.year, date.month, date.day);
+            ledger[key] = (ledger[key] ?? 0) + delta;
+          },
+      setTransactionCategory: (id, {tagId, amount, allocations}) async {
+        saved = amount;
+      },
+      remember: (id) async => remembered = true,
+    );
+
+    final tag = await assigner.refundOnDay(
+      transaction: TransactionEntity(
+        id: 4,
+        bank: 'CIB',
+        amount: 50,
+        type: TransactionType.credit,
+        date: DateTime(2026, 11, 3),
+        rawSms: 'Credited 50',
+      ),
+      name: 'Uber',
+      type: TagType.expense,
+      day: day,
+      available: 80,
+    );
+
+    expect(tag?.name, 'Uber');
+    expect(saved, -50);
+    expect(ledger[day], 30);
+    expect(remembered, isTrue);
+  });
 }

@@ -63,6 +63,14 @@ class InboxStore extends ChangeNotifier {
           tags: tags,
           usageByTagId: usage,
         ),
+        categoryNameFor: (transaction) {
+          final id = transaction.categoryTagId;
+          if (id == null) return null;
+          for (final tag in tags) {
+            if (tag.id == id) return tag.name;
+          }
+          return null;
+        },
         hasOtherCategoriesFor: (transaction) {
           final type = transaction.type == TransactionType.debit
               ? TagType.expense
@@ -227,6 +235,84 @@ class InboxStore extends ChangeNotifier {
       await _write();
       notifyListeners();
     });
+  }
+
+  Future<void> refundOnDay(String itemId, RefundTarget target) {
+    return _serial(() async {
+      if (!_loaded) {
+        await _read();
+        _loaded = true;
+      }
+      final index = items.indexWhere((item) => item.id == itemId);
+      if (index < 0) return;
+      final item = items[index];
+      final transactionId = item.transactionId;
+      if (transactionId == null) return;
+      final transaction = await _db.getTransactionById(transactionId);
+      if (transaction == null) {
+        throw StateError('Transaction is no longer saved');
+      }
+      final dayId = await _storage.dayIdFor(target.day);
+      if (dayId == null) {
+        throw StateError('That day is not in History');
+      }
+      final rows = await _storage.getDeltaEntriesForDayDetailed(dayId);
+      var available = 0.0;
+      for (final row in rows) {
+        if (row['tagId'] != target.tagId) continue;
+        if (((row['autoBalanced'] as num?) ?? 0) > 0) continue;
+        available += ((row['amount'] as num?) ?? 0).toDouble();
+      }
+      final tag = await TransactionCategoryAssigner.instance.refundOnDay(
+        transaction: transaction,
+        name: target.name,
+        type: target.type,
+        day: target.day,
+        available: available,
+      );
+      if (tag == null) {
+        throw StateError('That category has nothing left on that day');
+      }
+      final next = [...items];
+      next[index] = chooseInboxRefund(item, tag.name);
+      items = next;
+      await _write();
+      notifyListeners();
+    });
+  }
+
+  Future<List<RefundTarget>> refundTargets(InboxItem item) async {
+    final type = refundCategoryType(item);
+    if (type == null) return const [];
+    final days = await _storage.getTotalMoneyDays();
+    days.sort((a, b) => b.date.compareTo(a.date));
+    final targets = <RefundTarget>[];
+    for (final day in days) {
+      final dayId = day.id;
+      if (dayId == null) continue;
+      final rows = await _storage.getDeltaEntriesForDayDetailed(dayId);
+      for (final row in rows) {
+        if (((row['autoBalanced'] as num?) ?? 0) > 0) continue;
+        final amount = ((row['amount'] as num?) ?? 0).toDouble();
+        if (amount <= 0.0001) continue;
+        final tagType = TagTypeDb.fromDb(row['tagType'] as String);
+        if (tagType != type) continue;
+        final name = (row['tagName'] as String?)?.trim() ?? '';
+        if (!_choosableCategory(name)) continue;
+        final tagId = (row['tagId'] as num?)?.toInt();
+        if (tagId == null) continue;
+        targets.add(
+          RefundTarget(
+            day: DateTime(day.date.year, day.date.month, day.date.day),
+            tagId: tagId,
+            name: name,
+            type: tagType,
+            amount: amount,
+          ),
+        );
+      }
+    }
+    return targets;
   }
 
   Future<List<SuggestedCategory>> categoriesFor(InboxItem item) async {

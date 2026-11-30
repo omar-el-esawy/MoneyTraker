@@ -293,11 +293,9 @@ class _InsightsPageState extends State<InsightsPage> {
 
     for (final row in days) {
       final curTotal = (row['totalAmount'] as num).toDouble();
-      if (prevTotal != null) {
-        final delta = curTotal - prevTotal;
-        if (delta > 0) totalIncomeDelta += delta;
-        if (delta < 0) totalExpenseDelta += delta.abs();
-      }
+      final delta = prevTotal == null ? 0.0 : curTotal - prevTotal;
+      if (delta > 0) totalIncomeDelta += delta;
+      if (delta < 0) totalExpenseDelta += delta.abs();
       prevTotal = curTotal;
     }
 
@@ -306,7 +304,7 @@ class _InsightsPageState extends State<InsightsPage> {
 
     // Load tagged entries for all days in range
     final entries = await db.rawQuery('''
-      SELECT e.amount, t.name, t.type
+      SELECT e.dayId, e.amount, e.autoBalanced, t.name, t.type
       FROM total_money_day_delta_entries e
       JOIN tags t ON t.id = e.tagId
       WHERE e.dayId IN ($placeholders)
@@ -315,7 +313,11 @@ class _InsightsPageState extends State<InsightsPage> {
     final income = <String, double>{};
     final expense = <String, double>{};
 
+    final openingDayId = prevDayRows.isEmpty ? days.first['id'] as int : null;
     for (final row in entries) {
+      final dayId = row['dayId'] as int;
+      final autoBalanced = ((row['autoBalanced'] as num?) ?? 0) > 0;
+      if (dayId == openingDayId && autoBalanced) continue;
       final name = row['name'] as String;
       final type = TagTypeDb.fromDb(row['type'] as String);
       final amount = (row['amount'] as num).toDouble();

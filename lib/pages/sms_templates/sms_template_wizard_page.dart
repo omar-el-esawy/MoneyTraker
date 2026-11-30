@@ -26,9 +26,7 @@ TextDirection _messageDirection(String text) {
 }
 
 TextDirection _scriptDirection(String text) {
-  return RegExp(
-        r'[\u0590-\u08FF\uFB1D-\uFDFD\uFE70-\uFEFC]',
-      ).hasMatch(text)
+  return RegExp(r'[\u0590-\u08FF\uFB1D-\uFDFD\uFE70-\uFEFC]').hasMatch(text)
       ? TextDirection.rtl
       : TextDirection.ltr;
 }
@@ -94,9 +92,7 @@ class _SmsTemplateWizardPageState extends State<SmsTemplateWizardPage> {
     super.initState();
     _message = widget.initialMessage;
     _stack = [
-      widget.initialMessage == null
-          ? _WizardPhase.message
-          : _WizardPhase.type,
+      widget.initialMessage == null ? _WizardPhase.message : _WizardPhase.type,
     ];
   }
 
@@ -394,10 +390,7 @@ class _SmsTemplateWizardPageState extends State<SmsTemplateWizardPage> {
         onBrowseInbox: () => _push(_WizardPhase.inbox),
         onPick: _useMessage,
       ),
-      _WizardPhase.inbox => _InboxPhase(
-        bank: widget.bank,
-        onPick: _useMessage,
-      ),
+      _WizardPhase.inbox => _InboxPhase(bank: widget.bank, onPick: _useMessage),
       _WizardPhase.money => _moneyPhase(),
       _WizardPhase.changing => _changingPhase(),
       _WizardPhase.askCategories => _askCategoriesPhase(),
@@ -668,11 +661,7 @@ class _SmsTemplateWizardPageState extends State<SmsTemplateWizardPage> {
         child: Column(
           children: [
             const Spacer(),
-            const Icon(
-              Icons.check_circle,
-              color: Color(0xFF15803D),
-              size: 76,
-            ),
+            const Icon(Icons.check_circle, color: Color(0xFF15803D), size: 76),
             const SizedBox(height: 18),
             Text(
               'Congratulations',
@@ -727,7 +716,10 @@ class _SmsTemplateWizardPageState extends State<SmsTemplateWizardPage> {
     );
   }
 
-  Widget _continueBar({required String label, required VoidCallback? onPressed}) {
+  Widget _continueBar({
+    required String label,
+    required VoidCallback? onPressed,
+  }) {
     return SafeArea(
       top: false,
       child: Padding(
@@ -935,12 +927,19 @@ class _MessagePhase extends StatefulWidget {
   final SmsTemplateStoredMessage? suggested;
   final VoidCallback onBrowseInbox;
   final ValueChanged<SmsTemplateStoredMessage> onPick;
+  final String headline;
+  final String description;
+  final String? emptyWhenNone;
 
   const _MessagePhase({
     required this.bank,
     required this.onBrowseInbox,
     required this.onPick,
     this.suggested,
+    this.headline = 'Choose a real message',
+    this.description =
+        'Pick one example of the format you want to teach. Debit or credit comes next.',
+    this.emptyWhenNone,
   });
 
   @override
@@ -981,15 +980,13 @@ class _MessagePhaseState extends State<_MessagePhase> {
         Padding(
           padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
           child: Text(
-            'Choose a real message',
+            widget.headline,
             style: Theme.of(context).textTheme.headlineSmall,
           ),
         ),
-        const Padding(
-          padding: EdgeInsets.fromLTRB(20, 8, 20, 0),
-          child: Text(
-            'Pick one example of the format you want to teach. Debit or credit comes next.',
-          ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
+          child: Text(widget.description),
         ),
         if (widget.suggested != null)
           ListTile(
@@ -1024,7 +1021,8 @@ class _MessagePhaseState extends State<_MessagePhase> {
                     padding: const EdgeInsets.all(28),
                     child: Text(
                       widget.suggested == null
-                          ? 'No saved messages yet. Browse the inbox and create a template from one message.'
+                          ? widget.emptyWhenNone ??
+                                'No saved messages yet. Browse the inbox and create a template from one message.'
                           : 'Or browse the inbox for a different message.',
                       textAlign: TextAlign.center,
                     ),
@@ -1059,8 +1057,14 @@ class _MessagePhaseState extends State<_MessagePhase> {
 class _InboxPhase extends StatefulWidget {
   final SmsTemplateBank bank;
   final ValueChanged<SmsTemplateStoredMessage> onPick;
+  final String description;
 
-  const _InboxPhase({required this.bank, required this.onPick});
+  const _InboxPhase({
+    required this.bank,
+    required this.onPick,
+    this.description =
+        'Ten messages load at a time. A message is saved only after you create a template from it.',
+  });
 
   @override
   State<_InboxPhase> createState() => _InboxPhaseState();
@@ -1120,11 +1124,9 @@ class _InboxPhaseState extends State<_InboxPhase> {
             style: Theme.of(context).textTheme.headlineSmall,
           ),
         ),
-        const Padding(
-          padding: EdgeInsets.fromLTRB(20, 8, 20, 0),
-          child: Text(
-            'Ten messages load at a time. A message is saved only after you create a template from it.',
-          ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
+          child: Text(widget.description),
         ),
         if (_error != null && _messages.isNotEmpty)
           Padding(
@@ -1273,28 +1275,7 @@ class _WordCategoryEditorState extends State<_WordCategoryEditor> {
   }
 
   SmsRulePattern? _selectedPattern() {
-    if (_selected.isEmpty) return null;
-    final tokens = SmsRuleEngine.tokenize(widget.text);
-    final words = <SmsPatternWord>[];
-    for (var index = 0; index < tokens.length; index++) {
-      final token = tokens[index];
-      if (!_selected.any(
-        (range) => _rangesOverlap(
-          token.start,
-          token.end,
-          range.start,
-          range.end,
-        ),
-      )) {
-        continue;
-      }
-      final word = SmsRuleEngine.normalizeWord(token.text);
-      if (word.isNotEmpty) {
-        words.add(SmsPatternWord(index: index, word: word));
-      }
-    }
-    if (words.isEmpty) return null;
-    return SmsRulePattern(tokenCount: tokens.length, words: words);
+    return _patternFromSelection(widget.text, _selected);
   }
 
   Future<void> _assignSelected() async {
@@ -1427,10 +1408,7 @@ class _ChoiceTile extends StatelessWidget {
   Widget build(BuildContext context) {
     return Card(
       child: ListTile(
-        contentPadding: const EdgeInsets.symmetric(
-          horizontal: 16,
-          vertical: 8,
-        ),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
         leading: CircleAvatar(
           backgroundColor: color.withValues(alpha: .1),
           child: Icon(icon, color: color),
@@ -1493,7 +1471,9 @@ List<_Token> _tokenize(String text) {
       prefix = '${split.leading}${split.trailing}';
     } else if (split.leading.isNotEmpty) {
       final previous = tokens.removeLast();
-      tokens.add(previous.copyWith(suffix: '${previous.suffix}${split.leading}'));
+      tokens.add(
+        previous.copyWith(suffix: '${previous.suffix}${split.leading}'),
+      );
     }
     final value = match.group(0)!;
     tokens.add(
@@ -1571,3 +1551,188 @@ bool _overlap(SmsTextRange a, SmsTextRange b) =>
 
 bool _same(SmsTextRange a, SmsTextRange b) =>
     a.start == b.start && a.end == b.end;
+
+SmsRulePattern? _patternFromSelection(
+  String text,
+  List<SmsTextRange> selected,
+) {
+  if (selected.isEmpty) return null;
+  final tokens = SmsRuleEngine.tokenize(text);
+  final words = <SmsPatternWord>[];
+  for (var index = 0; index < tokens.length; index++) {
+    final token = tokens[index];
+    if (!selected.any(
+      (range) => _rangesOverlap(token.start, token.end, range.start, range.end),
+    )) {
+      continue;
+    }
+    final word = SmsRuleEngine.normalizeWord(token.text);
+    if (word.isNotEmpty) {
+      words.add(SmsPatternWord(index: index, word: word));
+    }
+  }
+  if (words.isEmpty) return null;
+  return SmsRulePattern(tokenCount: tokens.length, words: words);
+}
+
+enum _DictionaryWordPhase { messages, inbox, words }
+
+/// Pick a bank message and link boxed words to a category, without a template.
+class SmsDictionaryWordPage extends StatefulWidget {
+  final SmsTemplateBank bank;
+
+  const SmsDictionaryWordPage({super.key, required this.bank});
+
+  @override
+  State<SmsDictionaryWordPage> createState() => _SmsDictionaryWordPageState();
+}
+
+class _SmsDictionaryWordPageState extends State<SmsDictionaryWordPage> {
+  _DictionaryWordPhase _phase = _DictionaryWordPhase.messages;
+  SmsTemplateStoredMessage? _message;
+  final List<SmsTextRange> _selected = [];
+  bool _saving = false;
+
+  void _back() {
+    if (_phase == _DictionaryWordPhase.messages) {
+      Navigator.maybePop(context);
+      return;
+    }
+    setState(() {
+      _phase = _DictionaryWordPhase.messages;
+      _selected.clear();
+    });
+  }
+
+  void _pick(SmsTemplateStoredMessage message) {
+    setState(() {
+      _message = message;
+      _selected.clear();
+      _phase = _DictionaryWordPhase.words;
+    });
+  }
+
+  void _toggle(SmsTextRange range) {
+    setState(() {
+      if (_selected.any((item) => _same(item, range))) {
+        _selected.removeWhere((item) => _same(item, range));
+      } else {
+        _selected.add(range);
+        _selected.sort((a, b) => a.start.compareTo(b.start));
+      }
+    });
+  }
+
+  Future<void> _save() async {
+    final message = _message;
+    final pattern = message == null
+        ? null
+        : _patternFromSelection(message.body, _selected);
+    if (message == null || pattern == null || _saving) return;
+    final tag = await showSmsCategoryPicker(
+      context: context,
+      arabic: Localizations.localeOf(context).languageCode == 'ar',
+      word: pattern.display,
+    );
+    if (!mounted || tag == null || tag.id == null) return;
+    setState(() => _saving = true);
+    try {
+      await DatabaseHelper.instance.insertSmsCategoryRule(
+        SmsCategoryRule(
+          bankId: widget.bank.id,
+          word: pattern.display,
+          tagId: tag.id!,
+          pattern: pattern,
+          createdAt: DateTime.now(),
+        ),
+      );
+      if (!mounted) return;
+      Navigator.pop(context, true);
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final message = _message;
+    return PopScope(
+      canPop: _phase == _DictionaryWordPhase.messages,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        _back();
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          title: const Text('Add word'),
+          leading: BackButton(onPressed: _back),
+        ),
+        body: switch (_phase) {
+          _DictionaryWordPhase.messages => _MessagePhase(
+            bank: widget.bank,
+            headline: 'Choose a message',
+            description:
+                'Pick a message, then tap the words you want to link to a category.',
+            emptyWhenNone:
+                'No saved messages yet. Browse the inbox and pick one.',
+            onBrowseInbox: () =>
+                setState(() => _phase = _DictionaryWordPhase.inbox),
+            onPick: _pick,
+          ),
+          _DictionaryWordPhase.inbox => _InboxPhase(
+            bank: widget.bank,
+            description:
+                'Ten messages load at a time. Pick one, then tap the words inside it.',
+            onPick: _pick,
+          ),
+          _DictionaryWordPhase.words => Column(
+            children: [
+              Expanded(
+                child: ListView(
+                  padding: const EdgeInsets.fromLTRB(20, 16, 20, 12),
+                  children: [
+                    Text(
+                      'Select the words',
+                      style: Theme.of(context).textTheme.headlineSmall,
+                    ),
+                    const SizedBox(height: 8),
+                    const Text(
+                      'Select one or more boxed words, then choose their category.',
+                    ),
+                    const SizedBox(height: 16),
+                    if (message != null)
+                      _MessageCard(
+                        text: message.body,
+                        mode: _MarkMode.pick,
+                        selected: _selected,
+                        onPick: _toggle,
+                      ),
+                  ],
+                ),
+              ),
+              SafeArea(
+                top: false,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
+                  child: SizedBox(
+                    width: double.infinity,
+                    child: FilledButton(
+                      onPressed: _selected.isEmpty || _saving ? null : _save,
+                      child: Text(
+                        _saving
+                            ? 'Saving…'
+                            : _selected.isEmpty
+                            ? 'Select words'
+                            : 'Categorize ${_selected.length} selected word${_selected.length == 1 ? '' : 's'}',
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        },
+      ),
+    );
+  }
+}

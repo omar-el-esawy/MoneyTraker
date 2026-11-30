@@ -19,6 +19,7 @@ class InboxItem {
   final List<SuggestedCategory> suggestions;
   final bool hasOtherCategories;
   final String? chosenName;
+  final bool refunded;
   final bool categorySkipped;
   final String? version;
   final int? buildNumber;
@@ -41,6 +42,7 @@ class InboxItem {
     this.suggestions = const [],
     this.hasOtherCategories = false,
     this.chosenName,
+    this.refunded = false,
     this.categorySkipped = false,
     this.version,
     this.buildNumber,
@@ -54,6 +56,7 @@ class InboxItem {
     bool? needsCategory,
     String? chosenName,
     bool clearChosenName = false,
+    bool? refunded,
     bool? categorySkipped,
   }) {
     return InboxItem(
@@ -71,6 +74,7 @@ class InboxItem {
       suggestions: suggestions,
       hasOtherCategories: hasOtherCategories,
       chosenName: clearChosenName ? null : (chosenName ?? this.chosenName),
+      refunded: refunded ?? this.refunded,
       categorySkipped: categorySkipped ?? this.categorySkipped,
       version: version,
       buildNumber: buildNumber,
@@ -95,6 +99,7 @@ class InboxItem {
     'suggestions': [for (final item in suggestions) item.toJson()],
     'hasOtherCategories': hasOtherCategories,
     'chosenName': chosenName,
+    'refunded': refunded,
     'categorySkipped': categorySkipped,
     'version': version,
     'buildNumber': buildNumber,
@@ -138,6 +143,7 @@ class InboxItem {
       suggestions: suggestions,
       hasOtherCategories: json['hasOtherCategories'] == true,
       chosenName: json['chosenName']?.toString(),
+      refunded: json['refunded'] == true,
       categorySkipped: json['categorySkipped'] == true,
       version: json['version']?.toString(),
       buildNumber: (json['buildNumber'] as num?)?.toInt(),
@@ -186,11 +192,14 @@ InboxItem transactionNotice({
   required TransactionEntity transaction,
   required List<SuggestedCategory> suggestions,
   bool hasOtherCategories = false,
+  String? Function(TransactionEntity transaction)? categoryNameFor,
   required DateTime now,
 }) {
   final id = transaction.id!;
   final needsCategory =
       transaction.categoryTagId == null && transaction.amount.abs() > 0;
+  final refunded = (transaction.categoryAmount ?? 0) < -0.0001;
+  final categoryName = categoryNameFor?.call(transaction)?.trim();
   return InboxItem(
     id: 'tx-$id',
     kind: InboxKind.transaction,
@@ -205,7 +214,59 @@ InboxItem transactionNotice({
     needsCategory: needsCategory,
     suggestions: needsCategory ? suggestions : const [],
     hasOtherCategories: needsCategory && hasOtherCategories,
+    chosenName: categoryName != null && categoryName.isNotEmpty
+        ? categoryName
+        : null,
+    refunded: refunded,
   );
+}
+
+TagType? refundCategoryType(InboxItem item) {
+  if (item.kind != InboxKind.transaction) return null;
+  if (item.debit == true) return TagType.income;
+  if (item.debit == false) return TagType.expense;
+  return null;
+}
+
+class RefundTarget {
+  final DateTime day;
+  final int tagId;
+  final String name;
+  final TagType type;
+  final double amount;
+
+  const RefundTarget({
+    required this.day,
+    required this.tagId,
+    required this.name,
+    required this.type,
+    required this.amount,
+  });
+}
+
+InboxItem chooseInboxRefund(InboxItem item, String name) {
+  return item.copyWith(
+    needsCategory: false,
+    categorySkipped: false,
+    chosenName: name,
+    refunded: true,
+  );
+}
+
+String inboxCategoryStatus({
+  required bool arabic,
+  required String? chosenName,
+  required bool refunded,
+}) {
+  if (refunded) {
+    if (chosenName == null || chosenName.trim().isEmpty) {
+      return arabic ? 'المبلغ ده استرداد' : 'This amount was refunded';
+    }
+    return arabic
+        ? 'اترجعت من ${chosenName.trim()}'
+        : 'Refunded from ${chosenName.trim()}';
+  }
+  return arabic ? 'اتحفظت في $chosenName' : 'Saved in $chosenName';
 }
 
 TagType? categoryTypeFor(InboxItem item) {
@@ -221,6 +282,7 @@ InboxItem chooseInboxCategory(InboxItem item, String name) {
     needsCategory: false,
     categorySkipped: false,
     chosenName: name,
+    refunded: false,
   );
 }
 
@@ -247,6 +309,7 @@ InboxItem clearInboxCategory(InboxItem item) {
     needsCategory: false,
     categorySkipped: true,
     clearChosenName: true,
+    refunded: false,
   );
 }
 
@@ -267,6 +330,7 @@ ArrivalPlan planBankArrivals({
   required List<SuggestedCategory> Function(TransactionEntity transaction)
   suggestionsFor,
   bool Function(TransactionEntity transaction)? hasOtherCategoriesFor,
+  String? Function(TransactionEntity transaction)? categoryNameFor,
   required DateTime now,
   Set<int>? baselineIds,
 }) {
@@ -308,6 +372,7 @@ ArrivalPlan planBankArrivals({
         transaction: transaction,
         suggestions: suggestionsFor(transaction),
         hasOtherCategories: hasOtherCategoriesFor?.call(transaction) ?? false,
+        categoryNameFor: categoryNameFor,
         now: now,
       ),
   ];

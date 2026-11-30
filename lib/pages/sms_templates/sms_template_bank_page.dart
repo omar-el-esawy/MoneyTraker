@@ -321,11 +321,13 @@ class _SmsTemplateBankPageState extends State<SmsTemplateBankPage> {
   }
 
   Future<void> _openCategoryDictionary() async {
+    final bank = _bank;
+    if (bank == null) return;
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       showDragHandle: true,
-      builder: (context) => _CategoryDictionarySheet(bankId: widget.bankId),
+      builder: (context) => _CategoryDictionarySheet(bank: bank),
     );
   }
 
@@ -815,9 +817,9 @@ class _MessageRow extends StatelessWidget {
 }
 
 class _CategoryDictionarySheet extends StatefulWidget {
-  final String bankId;
+  final SmsTemplateBank bank;
 
-  const _CategoryDictionarySheet({required this.bankId});
+  const _CategoryDictionarySheet({required this.bank});
 
   @override
   State<_CategoryDictionarySheet> createState() =>
@@ -837,7 +839,7 @@ class _CategoryDictionarySheetState extends State<_CategoryDictionarySheet> {
 
   Future<void> _load() async {
     final rules = await DatabaseHelper.instance.getSmsCategoryRules(
-      bankId: widget.bankId,
+      bankId: widget.bank.id,
     );
     final tags = await MoneyStorage().getTags();
     if (!mounted) return;
@@ -886,6 +888,15 @@ class _CategoryDictionarySheetState extends State<_CategoryDictionarySheet> {
     return '$kind · ${tag.name}';
   }
 
+  Future<void> _addWord() async {
+    final saved = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (_) => SmsDictionaryWordPage(bank: widget.bank),
+      ),
+    );
+    if (saved == true) await _load();
+  }
+
   @override
   Widget build(BuildContext context) {
     return FractionallySizedBox(
@@ -903,7 +914,18 @@ class _CategoryDictionarySheetState extends State<_CategoryDictionarySheet> {
           const Padding(
             padding: EdgeInsets.fromLTRB(20, 0, 20, 12),
             child: Text(
-              'Words taught for this bank and the category each one maps to.',
+              'Pick a message, tap the words inside it, and link them to a category.',
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+            child: Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: FilledButton.tonalIcon(
+                onPressed: _loading ? null : _addWord,
+                icon: const Icon(Icons.add),
+                label: const Text('Add word'),
+              ),
             ),
           ),
           Expanded(
@@ -914,7 +936,7 @@ class _CategoryDictionarySheetState extends State<_CategoryDictionarySheet> {
                     child: Padding(
                       padding: EdgeInsets.all(28),
                       child: Text(
-                        'No category mappings yet. Teach them from a template.',
+                        'No words yet. Add one and link it to a category.',
                         textAlign: TextAlign.center,
                       ),
                     ),
