@@ -1,15 +1,21 @@
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
 import 'package:money_traker/model/tag.dart';
+import 'package:money_traker/pages/inbox/refund_page.dart';
 import 'package:money_traker/pages/widgets/category_picker.dart';
 import 'package:money_traker/pages/widgets/recent_day_selector.dart';
+import 'package:money_traker/services/inbox_logic.dart';
+import 'package:money_traker/services/inbox_store.dart';
 
 class QuickAdjustmentDetailsResult {
   final String? categoryName;
   final DateTime selectedDate;
+  final RefundTarget? refund;
 
   const QuickAdjustmentDetailsResult({
     required this.categoryName,
     required this.selectedDate,
+    this.refund,
   });
 }
 
@@ -43,6 +49,7 @@ class _QuickAdjustmentDetailsPageState
   late DateTime _selectedDate;
   String? _selectedCategory;
   bool _usingCustomCategory = false;
+  RefundTarget? _refund;
 
   @override
   void initState() {
@@ -62,6 +69,7 @@ class _QuickAdjustmentDetailsPageState
     setState(() {
       _selectedCategory = name;
       _usingCustomCategory = false;
+      if (name != null) _refund = null;
     });
     _customCategoryFocus.unfocus();
   }
@@ -70,10 +78,40 @@ class _QuickAdjustmentDetailsPageState
     setState(() {
       _selectedCategory = null;
       _usingCustomCategory = true;
+      _refund = null;
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _customCategoryFocus.requestFocus();
     });
+  }
+
+  bool _sameDay(DateTime a, DateTime b) =>
+      a.year == b.year && a.month == b.month && a.day == b.day;
+
+  Future<void> _pickRefund() async {
+    final refunds = await InboxStore.instance.refundTargetsFor(
+      widget.isAdd ? TagType.expense : TagType.income,
+    );
+    if (!mounted) return;
+    final arabic = Localizations.localeOf(context).languageCode == 'ar';
+    final target = await Navigator.of(context).push<RefundTarget>(
+      MaterialPageRoute(
+        builder: (_) => RefundPage(
+          arabic: arabic,
+          amount: widget.amount,
+          debit: !widget.isAdd,
+          refunds: refunds,
+        ),
+      ),
+    );
+    if (!mounted || target == null) return;
+    setState(() {
+      _refund = target;
+      _selectedDate = DateTime(target.day.year, target.day.month, target.day.day);
+      _selectedCategory = null;
+      _usingCustomCategory = false;
+    });
+    _customCategoryFocus.unfocus();
   }
 
   void _finish() {
@@ -97,8 +135,9 @@ class _QuickAdjustmentDetailsPageState
 
     Navigator.of(context).pop(
       QuickAdjustmentDetailsResult(
-        categoryName: categoryName,
+        categoryName: _refund == null ? categoryName : null,
         selectedDate: _selectedDate,
+        refund: _refund,
       ),
     );
   }
@@ -186,11 +225,47 @@ class _QuickAdjustmentDetailsPageState
               ],
             ),
           ),
+          const SizedBox(height: 12),
+          OutlinedButton.icon(
+            onPressed: _pickRefund,
+            icon: const Icon(Icons.undo_rounded),
+            label: Text(_refund == null ? 'Refund' : 'Change refund'),
+            style: OutlinedButton.styleFrom(
+              foregroundColor: accent,
+              minimumSize: const Size.fromHeight(48),
+              side: BorderSide(color: accent.withValues(alpha: 0.45)),
+            ),
+          ),
+          if (_refund != null) ...[
+            const SizedBox(height: 8),
+            SelectableOptionTile(
+              title: _refund!.name,
+              subtitle:
+                  '${DateFormat.yMMMd().format(_refund!.day)} · ${_refund!.amount.toStringAsFixed(2)}',
+              icon: Icons.undo_rounded,
+              selected: true,
+              accent: accent,
+              onTap: _pickRefund,
+            ),
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: TextButton(
+                onPressed: () => setState(() => _refund = null),
+                child: const Text('Remove refund'),
+              ),
+            ),
+          ],
           const SizedBox(height: 24),
           RecentDaySelector(
             selectedDate: _selectedDate,
             accent: accent,
-            onSelected: (day) => setState(() => _selectedDate = day),
+            onSelected: (day) => setState(() {
+              _selectedDate = day;
+              final refund = _refund;
+              if (refund != null && !_sameDay(refund.day, day)) {
+                _refund = null;
+              }
+            }),
           ),
           const SizedBox(height: 28),
           Text(
@@ -201,7 +276,11 @@ class _QuickAdjustmentDetailsPageState
           ),
           const SizedBox(height: 2),
           Text(
-            'Optional — search, pick one, or just press Done.',
+            _refund == null
+                ? 'Optional — search, pick one, or just press Done.'
+                : widget.isAdd
+                ? 'Refund from ${_refund!.name}. That expense comes down, and this money lands on that day.'
+                : 'Refund of ${_refund!.name}. That income comes down, and this money leaves on that day.',
             style: theme.textTheme.bodySmall?.copyWith(
               color: colors.onSurfaceVariant,
             ),

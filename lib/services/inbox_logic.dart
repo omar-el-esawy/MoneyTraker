@@ -1,6 +1,7 @@
 import 'package:money_traker/domain/entities/transaction_entity.dart';
 import 'package:money_traker/model/tag.dart';
 import 'package:money_traker/services/category_suggestions.dart';
+import 'package:money_traker/sms/sms_category_plan.dart';
 
 enum InboxKind { transaction, update }
 
@@ -251,6 +252,57 @@ InboxItem chooseInboxRefund(InboxItem item, String name) {
     chosenName: name,
     refunded: true,
   );
+}
+
+class HistoryCashShift {
+  final DateTime day;
+  final double delta;
+
+  const HistoryCashShift({required this.day, required this.delta});
+}
+
+/// Moves a manual refund's cash off [from] and onto [to].
+/// A credit brings money in. A debit takes money out.
+/// The same day is left alone, because that transfer already landed there.
+List<HistoryCashShift> refundCashShifts({
+  required bool debit,
+  required double amount,
+  required DateTime from,
+  required DateTime to,
+}) {
+  if (amount <= categoryAmountEpsilon) return const [];
+  final fromDay = categoryDay(from);
+  final toDay = categoryDay(to);
+  if (fromDay == toDay) return const [];
+  final signed = debit ? -amount : amount;
+  return [
+    HistoryCashShift(day: fromDay, delta: -signed),
+    HistoryCashShift(day: toDay, delta: signed),
+  ];
+}
+
+/// Puts a hand-picked refund's cash back on the transfer day.
+/// An automatic refund never moved the cash, so it stays where it is.
+List<HistoryCashShift> undoRefundCashShifts({
+  required bool debit,
+  required DateTime transactionDay,
+  required Map<DateTime, double> slices,
+  required bool handPicked,
+}) {
+  if (!handPicked) return const [];
+  final shifts = <HistoryCashShift>[];
+  for (final entry in slices.entries) {
+    if (entry.value >= -categoryAmountEpsilon) continue;
+    shifts.addAll(
+      refundCashShifts(
+        debit: debit,
+        amount: -entry.value,
+        from: entry.key,
+        to: transactionDay,
+      ),
+    );
+  }
+  return shifts;
 }
 
 String inboxCategoryStatus({

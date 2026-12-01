@@ -7,24 +7,11 @@ import 'package:money_traker/model/goal.dart';
 import 'package:money_traker/model/tag.dart';
 import 'package:money_traker/pages/goals/goal_detail_view.dart';
 import 'package:money_traker/pages/goals/logic/goal_engine.dart';
+import 'package:money_traker/pages/insights/category_activity_page.dart';
+import 'package:money_traker/pages/insights/insights_period.dart';
 import 'package:money_traker/pages/widgets/obscurable_amount.dart';
 import 'package:money_traker/store/money_storage.dart';
 import 'package:money_traker/tour/app_tour.dart';
-
-enum InsightsRange { day, week, month }
-
-extension InsightsRangeUi on InsightsRange {
-  String get label {
-    switch (this) {
-      case InsightsRange.day:
-        return 'Day';
-      case InsightsRange.week:
-        return 'Week';
-      case InsightsRange.month:
-        return 'Month';
-    }
-  }
-}
 
 const _incomePalette = <Color>[
   Color(0xFF1B5E20),
@@ -89,6 +76,9 @@ class _InsightsPageState extends State<InsightsPage> {
   // tagName -> total
   Map<String, double> _income = {};
   Map<String, double> _expense = {};
+  Map<String, List<InsightsCategoryDay>> _incomeDays = {};
+  Map<String, List<InsightsCategoryDay>> _expenseDays = {};
+  double _previousNet = 0;
 
   @override
   void initState() {
@@ -130,6 +120,27 @@ class _InsightsPageState extends State<InsightsPage> {
             : DateTime(s.year, s.month + 1, 1);
         return DateTimeRange(start: s, end: e);
     }
+  }
+
+  DateTimeRange _previousRange() {
+    final start = _currentRange().start;
+    switch (_range) {
+      case InsightsRange.day:
+        final previous = start.subtract(const Duration(days: 1));
+        return DateTimeRange(start: previous, end: start);
+      case InsightsRange.week:
+        final previous = start.subtract(const Duration(days: 7));
+        return DateTimeRange(start: previous, end: start);
+      case InsightsRange.month:
+        final previous = DateTime(start.year, start.month - 1, 1);
+        return DateTimeRange(start: previous, end: start);
+    }
+  }
+
+  bool get _rangeIncludesToday {
+    final today = _dateOnly(DateTime.now());
+    final range = _currentRange();
+    return !today.isBefore(range.start) && today.isBefore(range.end);
   }
 
   bool get _canGoForward {
@@ -212,13 +223,6 @@ class _InsightsPageState extends State<InsightsPage> {
     return palette[paletteIndex % palette.length];
   }
 
-  String _percentLabel(double part, double total) {
-    if (total <= 0) return '0%';
-    final pct = part / total * 100;
-    if (pct >= 10) return '${pct.round()}%';
-    return '${pct.toStringAsFixed(1)}%';
-  }
-
   String _initial(String name) {
     final trimmed = name.trim();
     if (trimmed.isEmpty) return '?';
@@ -250,119 +254,69 @@ class _InsightsPageState extends State<InsightsPage> {
 
     final db = await _storage.database;
     final range = _currentRange();
-
-    // Pull days (id + totalAmount + date) in range.
-    final days = await db.query(
-      'total_money_days',
-      where: 'date >= ? AND date < ?',
-      whereArgs: [range.start.toIso8601String(), range.end.toIso8601String()],
-      columns: const ['id', 'date', 'totalAmount'],
-      orderBy: 'date ASC',
+    final previous = _previousRange();
+    final current = await loadInsightsPeriod(
+      db,
+      start: range.start,
+      end: range.end,
     );
-
-    if (days.isEmpty) {
-      if (!mounted) return;
-      setState(() {
-        _income = {'Others': 0};
-        _expense = {'Others': 0};
-        _loading = false;
-        _hasLoaded = true;
-        _touchedIndex = -1;
-      });
-      return;
-    }
-
-    // Total positive/negative deltas inside the range.
-    // For the first day in range we need the previous day just before the range starts.
-    final firstDate = DateTime.parse(days.first['date'] as String);
-    final prevDayRows = await db.query(
-      'total_money_days',
-      where: 'date < ?',
-      whereArgs: [firstDate.toIso8601String()],
-      columns: const ['date', 'totalAmount'],
-      orderBy: 'date DESC',
-      limit: 1,
+    final prior = await loadInsightsPeriod(
+      db,
+      start: previous.start,
+      end: previous.end,
     );
-
-    double? prevTotal = prevDayRows.isNotEmpty
-        ? (prevDayRows.first['totalAmount'] as num).toDouble()
-        : null;
-
-    double totalIncomeDelta = 0;
-    double totalExpenseDelta = 0;
-
-    for (final row in days) {
-      final curTotal = (row['totalAmount'] as num).toDouble();
-      final delta = prevTotal == null ? 0.0 : curTotal - prevTotal;
-      if (delta > 0) totalIncomeDelta += delta;
-      if (delta < 0) totalExpenseDelta += delta.abs();
-      prevTotal = curTotal;
-    }
-
-    final dayIds = days.map((e) => e['id'] as int).toList();
-    final placeholders = List.filled(dayIds.length, '?').join(',');
-
-    // Load tagged entries for all days in range
-    final entries = await db.rawQuery('''
-      SELECT e.dayId, e.amount, e.autoBalanced, t.name, t.type
-      FROM total_money_day_delta_entries e
-      JOIN tags t ON t.id = e.tagId
-      WHERE e.dayId IN ($placeholders)
-    ''', dayIds);
-
-    final income = <String, double>{};
-    final expense = <String, double>{};
-
-    final openingDayId = prevDayRows.isEmpty ? days.first['id'] as int : null;
-    for (final row in entries) {
-      final dayId = row['dayId'] as int;
-      final autoBalanced = ((row['autoBalanced'] as num?) ?? 0) > 0;
-      if (dayId == openingDayId && autoBalanced) continue;
-      final name = row['name'] as String;
-      final type = TagTypeDb.fromDb(row['type'] as String);
-      final amount = (row['amount'] as num).toDouble();
-
-      if (type == TagType.income) {
-        income[name] = (income[name] ?? 0) + amount;
-      } else {
-        expense[name] = (expense[name] ?? 0) + amount;
-      }
-    }
-
-    double sumMap(Map<String, double> m) => m.values.fold(0.0, (a, b) => a + b);
-
-    // Force an Others bucket to represent untagged activity.
-    // If the user tagged nothing, Others becomes the whole total.
-    final taggedIncome = sumMap(income);
-    final taggedExpense = sumMap(expense);
-
-    income['Others'] =
-        (income['Others'] ?? 0) +
-        uncategorizedGap(totalIncomeDelta, taggedIncome);
-    expense['Others'] =
-        (expense['Others'] ?? 0) +
-        uncategorizedGap(totalExpenseDelta, taggedExpense);
-
-    // sort maps by value desc but keep Others present
-    Map<String, double> sortByValueDesc(Map<String, double> m) {
-      final entries = m.entries.toList()
-        ..sort((a, b) => b.value.compareTo(a.value));
-      return {for (final e in entries) e.key: e.value};
-    }
 
     if (!mounted) return;
     setState(() {
-      _income = sortByValueDesc(income);
-      _expense = sortByValueDesc(expense);
+      _income = current.income;
+      _expense = current.expense;
+      _incomeDays = current.incomeDays;
+      _expenseDays = current.expenseDays;
+      _previousNet = prior.net;
       _loading = false;
       _hasLoaded = true;
       _touchedIndex = -1;
     });
   }
 
-  Future<void> _loadMainGoal() async {
+  List<InsightsCategoryDay> _categoryDays(String name, bool income) {
+    final days = income ? _incomeDays : _expenseDays;
+    return days[name] ?? const [];
+  }
+
+  Future<void> _openCategory({
+    required String name,
+    required bool income,
+    required Color accent,
+    required double periodTotal,
+  }) async {
+    final range = _currentRange();
+    final changed = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (_) => CategoryActivityPage(
+          categoryName: name,
+          income: income,
+          rangeStart: range.start,
+          rangeEnd: range.end,
+          periodLabel: _rangeLabel(),
+          accent: accent,
+          showAmounts: widget.showAmounts,
+          initialDays: List<InsightsCategoryDay>.from(
+            _categoryDays(name, income),
+          ),
+          initialPeriodTotal: periodTotal,
+        ),
+      ),
+    );
+    if (changed != true || !mounted) return;
+    await _load();
     if (!mounted) return;
-    setState(() => _loadingMainGoal = true);
+    await _loadMainGoal(silent: true);
+  }
+
+  Future<void> _loadMainGoal({bool silent = false}) async {
+    if (!mounted) return;
+    if (!silent) setState(() => _loadingMainGoal = true);
     try {
       final mg = await _storage.getMainGoal();
       if (mg == null || !mg.isActive) {
@@ -635,13 +589,19 @@ class _InsightsPageState extends State<InsightsPage> {
     required IconData icon,
     required VoidCallback? onPressed,
     required String tooltip,
+    Color background = Colors.white,
+    bool bordered = true,
   }) {
     final enabled = onPressed != null;
     return Tooltip(
       message: tooltip,
       child: Material(
-        color: Colors.white,
-        shape: const CircleBorder(side: BorderSide(color: _cardBorder)),
+        color: background,
+        shape: CircleBorder(
+          side: bordered
+              ? const BorderSide(color: _cardBorder)
+              : BorderSide.none,
+        ),
         child: InkWell(
           customBorder: const CircleBorder(),
           onTap: onPressed,
@@ -683,62 +643,73 @@ class _InsightsPageState extends State<InsightsPage> {
           ],
         ),
         const SizedBox(height: 14),
-        _segmented(
-          labels: InsightsRange.values.map((r) => r.label).toList(),
-          selected: _range.index,
-          selectedColor: AppConstants.primaryColor,
-          onChanged: (index) async {
-            final next = InsightsRange.values[index];
-            if (next == _range) return;
-            setState(() {
-              _range = next;
-              _touchedIndex = -1;
-            });
-            await _load();
-          },
-        ),
-        const SizedBox(height: 12),
-        Row(
-          children: [
-            _roundButton(
-              icon: Icons.chevron_left_rounded,
-              tooltip: 'Previous',
-              onPressed: () => _shiftPeriod(-1),
-            ),
-            Expanded(
-              child: InkWell(
-                borderRadius: BorderRadius.circular(12),
-                onTap: _pickAnchorDate,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 4),
-                  child: Column(
-                    children: [
-                      Text(
-                        _rangeLabel(),
-                        textAlign: TextAlign.center,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.titleMedium
-                            ?.copyWith(fontWeight: FontWeight.w700),
-                      ),
-                      if (caption != null) ...[
-                        const SizedBox(height: 2),
-                        Text(
-                          caption,
-                          style: Theme.of(context).textTheme.bodySmall,
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
+        Container(
+          padding: const EdgeInsets.fromLTRB(6, 6, 6, 2),
+          decoration: _cardDecoration(),
+          child: Column(
+            children: [
+              _segmented(
+                labels: InsightsRange.values.map((r) => r.label).toList(),
+                selected: _range.index,
+                selectedColor: AppConstants.primaryColor,
+                onChanged: (index) async {
+                  final next = InsightsRange.values[index];
+                  if (next == _range) return;
+                  setState(() {
+                    _range = next;
+                    _touchedIndex = -1;
+                  });
+                  await _load();
+                },
               ),
-            ),
-            _roundButton(
-              icon: Icons.chevron_right_rounded,
-              tooltip: 'Next',
-              onPressed: _canGoForward ? () => _shiftPeriod(1) : null,
-            ),
-          ],
+              Row(
+                children: [
+                  _roundButton(
+                    icon: Icons.chevron_left_rounded,
+                    tooltip: 'Previous',
+                    onPressed: () => _shiftPeriod(-1),
+                    background: const Color(0xFFEEF1F4),
+                    bordered: false,
+                  ),
+                  Expanded(
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(12),
+                      onTap: _pickAnchorDate,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 6),
+                        child: Column(
+                          children: [
+                            Text(
+                              _rangeLabel(),
+                              textAlign: TextAlign.center,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.titleMedium
+                                  ?.copyWith(fontWeight: FontWeight.w700),
+                            ),
+                            if (caption != null) ...[
+                              const SizedBox(height: 2),
+                              Text(
+                                caption,
+                                style: Theme.of(context).textTheme.bodySmall,
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  _roundButton(
+                    icon: Icons.chevron_right_rounded,
+                    tooltip: 'Next',
+                    onPressed: _canGoForward ? () => _shiftPeriod(1) : null,
+                    background: const Color(0xFFEEF1F4),
+                    bordered: false,
+                  ),
+                ],
+              ),
+            ],
+          ),
         ),
       ],
     );
@@ -791,25 +762,73 @@ class _InsightsPageState extends State<InsightsPage> {
     );
   }
 
+  Widget _buildComparison(NetComparison comparison) {
+    final IconData icon;
+    switch (comparison.change) {
+      case NetChange.higher:
+        icon = Icons.arrow_upward_rounded;
+      case NetChange.lower:
+        icon = Icons.arrow_downward_rounded;
+      case NetChange.same:
+        icon = Icons.remove_rounded;
+    }
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(top: 1),
+          child: Icon(icon, size: 16, color: Colors.white),
+        ),
+        const SizedBox(width: 6),
+        Expanded(
+          child: Text(
+            comparison.label,
+            style: TextStyle(
+              color: Colors.white.withValues(alpha: 0.94),
+              fontSize: 13.5,
+              fontWeight: FontWeight.w600,
+              height: 1.3,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
   Widget _buildSummary(BuildContext context) {
     final income = _sum(_income);
     final expense = _sum(_expense);
     final net = income - expense;
     final quiet = income == 0 && expense == 0;
+    final negative = widget.showAmounts && net < -0.004;
+    final comparison = widget.showAmounts
+        ? netComparison(
+            current: net,
+            previous: _previousNet,
+            comparedWith: _range.comparedWith(
+              includesToday: _rangeIncludesToday,
+            ),
+            formatAmount: _money.format,
+          )
+        : null;
+    final gradient = negative
+        ? const [Color(0xFF7F1D1D), Color(0xFFB91C1C), Color(0xFFDC2626)]
+        : const [Color(0xFF1B5E20), Color(0xFF2E7D32), Color(0xFF43A047)];
+    final shadow = negative ? const Color(0xFF7F1D1D) : const Color(0xFF1B5E20);
 
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.fromLTRB(18, 18, 18, 16),
       decoration: BoxDecoration(
-        gradient: const LinearGradient(
+        gradient: LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
-          colors: [Color(0xFF1B5E20), Color(0xFF2E7D32), Color(0xFF43A047)],
+          colors: gradient,
         ),
         borderRadius: BorderRadius.circular(24),
         boxShadow: [
           BoxShadow(
-            color: const Color(0xFF1B5E20).withValues(alpha: 0.28),
+            color: shadow.withValues(alpha: 0.28),
             blurRadius: 22,
             offset: const Offset(0, 10),
           ),
@@ -841,7 +860,10 @@ class _InsightsPageState extends State<InsightsPage> {
               ),
             ),
           ),
-          if (quiet && widget.showAmounts) ...[
+          if (comparison != null) ...[
+            const SizedBox(height: 8),
+            _buildComparison(comparison),
+          ] else if (quiet && widget.showAmounts) ...[
             const SizedBox(height: 6),
             Text(
               'No movement in this period',
@@ -852,7 +874,9 @@ class _InsightsPageState extends State<InsightsPage> {
               ),
             ),
           ],
-          const SizedBox(height: 16),
+          const SizedBox(height: 14),
+          Container(height: 1, color: Colors.white.withValues(alpha: 0.18)),
+          const SizedBox(height: 14),
           Row(
             children: [
               Expanded(
@@ -1092,35 +1116,57 @@ class _InsightsPageState extends State<InsightsPage> {
           ),
           SizedBox(
             width: 112,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: ObscurableAmount(
-                    amount: _money.format(centerAmount),
-                    visible: widget.showAmounts,
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(
-                      color: AppConstants.textPrimary,
-                      fontSize: 18,
-                      fontWeight: FontWeight.w800,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: focus == null
+                  ? null
+                  : () => _openCategory(
+                      name: focus.key,
+                      income: income,
+                      accent: _sliceColor(entries, touched, income),
+                      periodTotal: total,
+                    ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: ObscurableAmount(
+                      amount: _money.format(centerAmount),
+                      visible: widget.showAmounts,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        color: AppConstants.textPrimary,
+                        fontSize: 18,
+                        fontWeight: FontWeight.w800,
+                      ),
                     ),
                   ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  centerLabel,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(
-                    color: AppConstants.textSecondary,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
+                  const SizedBox(height: 2),
+                  Text(
+                    centerLabel,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      color: AppConstants.textSecondary,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
-                ),
-              ],
+                  if (focus != null && widget.showAmounts) ...[
+                    const SizedBox(height: 3),
+                    Text(
+                      'View days',
+                      style: TextStyle(
+                        color: _sliceColor(entries, touched, income),
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
             ),
           ),
         ],
@@ -1180,11 +1226,19 @@ class _InsightsPageState extends State<InsightsPage> {
     final others = _isOthers(entry.key);
     final selected = index == touched;
     final fraction = total <= 0 ? 0.0 : (entry.value / total).clamp(0.0, 1.0);
+    final dayCount = _categoryDays(entry.key, income).length;
+    final dayLabel = dayCount == 1 ? '1 day' : '$dayCount days';
+    final meta = others ? 'Not tagged yet · $dayLabel' : dayLabel;
 
     return Material(
       color: selected ? color.withValues(alpha: 0.08) : Colors.transparent,
       child: InkWell(
-        onTap: others ? null : () => _renameTagByName(entry.key, type),
+        onTap: () => _openCategory(
+          name: entry.key,
+          income: income,
+          accent: color,
+          periodTotal: total,
+        ),
         child: Padding(
           padding: const EdgeInsets.fromLTRB(14, 12, 6, 12),
           child: Row(
@@ -1260,7 +1314,7 @@ class _InsightsPageState extends State<InsightsPage> {
                         SizedBox(
                           width: 42,
                           child: ObscurableAmount(
-                            amount: _percentLabel(entry.value, total),
+                            amount: shareLabel(entry.value, total),
                             visible: widget.showAmounts,
                             textAlign: TextAlign.end,
                             style: const TextStyle(
@@ -1272,11 +1326,11 @@ class _InsightsPageState extends State<InsightsPage> {
                         ),
                       ],
                     ),
-                    if (others) ...[
+                    if (dayCount > 0 || others) ...[
                       const SizedBox(height: 4),
-                      const Text(
-                        'Not tagged yet',
-                        style: TextStyle(
+                      Text(
+                        dayCount > 0 ? meta : 'Not tagged yet',
+                        style: const TextStyle(
                           color: AppConstants.textTertiary,
                           fontSize: 11,
                           fontWeight: FontWeight.w500,
@@ -1286,30 +1340,30 @@ class _InsightsPageState extends State<InsightsPage> {
                   ],
                 ),
               ),
-              SizedBox(
-                width: 48,
-                height: 48,
-                child: others
-                    ? null
-                    : PopupMenuButton<String>(
-                        tooltip: 'Edit or delete',
-                        padding: EdgeInsets.zero,
-                        icon: const Icon(
-                          Icons.more_horiz_rounded,
-                          color: AppConstants.textTertiary,
-                        ),
-                        onSelected: (value) {
-                          if (value == 'rename')
-                            _renameTagByName(entry.key, type);
-                          if (value == 'delete')
-                            _deleteTagByName(entry.key, type);
-                        },
-                        itemBuilder: (context) => const [
-                          PopupMenuItem(value: 'rename', child: Text('Rename')),
-                          PopupMenuItem(value: 'delete', child: Text('Delete')),
-                        ],
-                      ),
+              const Icon(
+                Icons.chevron_right_rounded,
+                color: AppConstants.textTertiary,
+                size: 22,
               ),
+              if (!others)
+                PopupMenuButton<String>(
+                  tooltip: 'Edit or delete',
+                  padding: EdgeInsets.zero,
+                  icon: const Icon(
+                    Icons.more_horiz_rounded,
+                    color: AppConstants.textTertiary,
+                  ),
+                  onSelected: (value) {
+                    if (value == 'rename') _renameTagByName(entry.key, type);
+                    if (value == 'delete') _deleteTagByName(entry.key, type);
+                  },
+                  itemBuilder: (context) => const [
+                    PopupMenuItem(value: 'rename', child: Text('Rename')),
+                    PopupMenuItem(value: 'delete', child: Text('Delete')),
+                  ],
+                )
+              else
+                const SizedBox(width: 8),
             ],
           ),
         ),
@@ -1331,11 +1385,25 @@ class _InsightsPageState extends State<InsightsPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(
-          'Categories',
-          style: Theme.of(
-            context,
-          ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            Expanded(
+              child: Text(
+                'Categories',
+                style: Theme.of(
+                  context,
+                ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800),
+              ),
+            ),
+            if (entries.isNotEmpty)
+              Text(
+                entries.length == 1
+                    ? '1 category'
+                    : '${entries.length} categories',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+          ],
         ),
         const SizedBox(height: 10),
         _segmented(

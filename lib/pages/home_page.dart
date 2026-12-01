@@ -544,6 +544,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     String? categoryName,
     double? categoryAmount,
     DateTime? effectiveDate,
+    int? refundTagId,
+    String? refundName,
   }) async {
     final idx = _sources.indexWhere((s) => s.name == name);
     if (idx == -1) return;
@@ -564,6 +566,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         type: delta >= 0
             ? MoneySourceChangeType.add
             : MoneySourceChangeType.subtract,
+        note: refundName == null ? null : 'Refund from $refundName',
       ),
     );
     int? targetDayId;
@@ -574,6 +577,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
 
     if (targetDayId == null) return;
+
+    if (refundTagId != null && delta.abs() > 0) {
+      await _storage.adjustCategorizedAmount(
+        date: effectiveDate ?? DateTime.now(),
+        tagId: refundTagId,
+        delta: -delta.abs(),
+      );
+      return;
+    }
 
     final normalizedCategory = categoryName?.trim();
     if (normalizedCategory != null && normalizedCategory.isNotEmpty) {
@@ -761,12 +773,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               categoryName,
               categoryAmount,
               DateTime? effectiveDate,
+              int? refundTagId,
+              String? refundName,
             }) => _adjustMoneySourceByName(
               name,
               delta,
               categoryName: categoryName,
               categoryAmount: categoryAmount,
               effectiveDate: effectiveDate,
+              refundTagId: refundTagId,
+              refundName: refundName,
             ),
         onQuickSubtract:
             (
@@ -775,12 +791,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               categoryName,
               categoryAmount,
               DateTime? effectiveDate,
+              int? refundTagId,
+              String? refundName,
             }) => _adjustMoneySourceByName(
               name,
               -delta,
               categoryName: categoryName,
               categoryAmount: categoryAmount,
               effectiveDate: effectiveDate,
+              refundTagId: refundTagId,
+              refundName: refundName,
             ),
         onTransfer: (from, to, amount, {DateTime? effectiveDate}) =>
             _transferBetweenSources(

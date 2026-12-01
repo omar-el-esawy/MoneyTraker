@@ -154,6 +154,63 @@ void main() {
     expect(refunded.chosenName, 'Uber');
   });
 
+  test('a manual refund moves the cash onto the chosen day', () {
+    final messageDay = DateTime(2026, 11, 3, 9);
+    final refundDay = DateTime(2026, 11, 1);
+
+    final credit = refundCashShifts(
+      debit: false,
+      amount: 50,
+      from: messageDay,
+      to: refundDay,
+    );
+    expect(credit.map((shift) => (shift.day, shift.delta)).toList(), [
+      (DateTime(2026, 11, 3), -50.0),
+      (DateTime(2026, 11, 1), 50.0),
+    ]);
+
+    final sameDay = refundCashShifts(
+      debit: false,
+      amount: 50,
+      from: messageDay,
+      to: DateTime(2026, 11, 3),
+    );
+    expect(sameDay, isEmpty);
+
+    final debit = refundCashShifts(
+      debit: true,
+      amount: 20,
+      from: messageDay,
+      to: refundDay,
+    );
+    expect(debit.map((shift) => shift.delta).toList(), [20.0, -20.0]);
+  });
+
+  test('only a hand-picked refund puts its cash back on the transfer day', () {
+    final spentOn = DateTime(2026, 11, 1);
+    final messageDay = DateTime(2026, 11, 3);
+    final slices = {spentOn: -50.0};
+
+    final manual = undoRefundCashShifts(
+      debit: false,
+      transactionDay: messageDay,
+      slices: slices,
+      handPicked: true,
+    );
+    expect(manual.map((shift) => (shift.day, shift.delta)).toList(), [
+      (spentOn, -50.0),
+      (messageDay, 50.0),
+    ]);
+
+    final automatic = undoRefundCashShifts(
+      debit: false,
+      transactionDay: messageDay,
+      slices: slices,
+      handPicked: false,
+    );
+    expect(automatic, isEmpty);
+  });
+
   test('a refunded transfer says which category the money came back from', () {
     final plan = planBankArrivals(
       seeded: true,

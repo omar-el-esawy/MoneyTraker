@@ -4,12 +4,17 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:money_traker/data/database_helper.dart';
+import 'package:money_traker/services/dictionary_shortcut.dart';
+import 'package:money_traker/sms/template_engine/sms_template_mobile_store.dart';
 import 'package:money_traker/domain/entities/transaction_entity.dart';
 import 'package:money_traker/model/tag.dart';
 import 'package:money_traker/services/app_update.dart';
 import 'package:money_traker/services/category_suggestions.dart';
 import 'package:money_traker/services/inbox_logic.dart';
+import 'package:money_traker/services/manual_category_guard.dart';
+import 'package:money_traker/services/sms_category_applier.dart';
 import 'package:money_traker/services/transaction_category_assigner.dart';
+import 'package:money_traker/sms/sms_category_plan.dart';
 import 'package:money_traker/store/money_storage.dart';
 
 class InboxStore extends ChangeNotifier {
@@ -151,8 +156,8 @@ class InboxStore extends ChangeNotifier {
       final index = items.indexWhere((item) => item.id == itemId);
       if (index < 0) return;
       final item = items[index];
-      final transactionId = item.transactionId;
       final name = choice.name.trim();
+      final transactionId = item.transactionId;
       if (transactionId == null ||
           name.isEmpty ||
           name.toLowerCase() == 'others') {
@@ -162,11 +167,13 @@ class InboxStore extends ChangeNotifier {
       if (transaction == null) {
         throw StateError('Transaction is no longer saved');
       }
+      final handPicked = await _wasHandPicked(transaction);
       final tag = await TransactionCategoryAssigner.instance.assign(
         transaction: transaction,
         name: name,
         type: choice.type,
       );
+      await _moveRefundCashBack(transaction, handPicked: handPicked);
       final next = [...items];
       next[index] = chooseInboxCategory(item, tag.name);
       items = next;
@@ -228,7 +235,9 @@ class InboxStore extends ChangeNotifier {
       if (transaction == null) {
         throw StateError('Transaction is no longer saved');
       }
+      final handPicked = await _wasHandPicked(transaction);
       await TransactionCategoryAssigner.instance.clear(transaction);
+      await _moveRefundCashBack(transaction, handPicked: handPicked);
       final next = [...items];
       next[index] = clearInboxCategory(item);
       items = next;
@@ -263,6 +272,7 @@ class InboxStore extends ChangeNotifier {
         if (((row['autoBalanced'] as num?) ?? 0) > 0) continue;
         available += ((row['amount'] as num?) ?? 0).toDouble();
       }
+      final handPicked = await _wasHandPicked(transaction);
       final tag = await TransactionCategoryAssigner.instance.refundOnDay(
         transaction: transaction,
         name: target.name,
@@ -273,6 +283,24 @@ class InboxStore extends ChangeNotifier {
       if (tag == null) {
         throw StateError('That category has nothing left on that day');
       }
+      await _applyHistoryShifts(
+        undoRefundCashShifts(
+          debit: transaction.type == TransactionType.debit,
+          transactionDay: transaction.date,
+          slices: sumCategorySlices(slicesFromTransaction(transaction)),
+          handPicked: handPicked,
+        ),
+      );
+      final updated = await _db.getTransactionById(transactionId);
+      final taken = -((updated?.categoryAmount) ?? 0);
+      await _applyHistoryShifts(
+        refundCashShifts(
+          debit: transaction.type == TransactionType.debit,
+          amount: taken,
+          from: transaction.date,
+          to: target.day,
+        ),
+      );
       final next = [...items];
       next[index] = chooseInboxRefund(item, tag.name);
       items = next;
@@ -284,6 +312,10 @@ class InboxStore extends ChangeNotifier {
   Future<List<RefundTarget>> refundTargets(InboxItem item) async {
     final type = refundCategoryType(item);
     if (type == null) return const [];
+    return refundTargetsFor(type);
+  }
+
+  Future<List<RefundTarget>> refundTargetsFor(TagType type) async {
     final days = await _storage.getTotalMoneyDays();
     days.sort((a, b) => b.date.compareTo(a.date));
     final targets = <RefundTarget>[];
@@ -330,9 +362,126 @@ class InboxStore extends ChangeNotifier {
     ];
   }
 
+  /// Opens the dictionary of this transfer's bank on the message behind it.
+  Future<DictionaryShortcut?> dictionaryFor(InboxItem item) async {
+    final templates = SmsTemplateMobileStore.instance;
+    final banks = await templates.getBanks();
+    final id = item.transactionId;
+    if (id == null) return null;
+    final transaction = await _db.getTransactionById(id);
+    if (transaction == null) return null;
+    return dictionaryShortcutFor(
+      bankName: transaction.bank,
+      rawSms: transaction.rawSms,
+      smsHash: transaction.smsHash,
+      smsId: transaction.smsId,
+      date: transaction.date,
+      banks: banks,
+      messages: await templates.getMessages(),
+    );
+  }
+
+  /// Files this notification under the category its new dictionary word matched.
+  /// Returns the category name when the card changes.
+  Future<String?> applyLearnedCategory(
+    String itemId, {
+    required String bankId,
+  }) {
+    return _serial(() async {
+      if (!_loaded) {
+        await _read();
+        _loaded = true;
+      }
+      final index = items.indexWhere((item) => item.id == itemId);
+      if (index < 0) return null;
+      final item = items[index];
+      final rules = await _db.getSmsCategoryRules(bankId: bankId);
+      final tags = await _storage.getTags();
+      final transactionId = item.transactionId;
+      if (transactionId == null) return null;
+      final transaction = await _db.getTransactionById(transactionId);
+      if (transaction == null || transaction.amount <= categoryAmountEpsilon) {
+        return null;
+      }
+      if ((await ManualCategoryGuard.ids()).contains(transactionId)) {
+        return null;
+      }
+      final choice = SmsCategoryApplier.instance.match(
+        body: transaction.rawSms,
+        debit: transaction.type == TransactionType.debit,
+        rules: rules,
+        tags: tags,
+      );
+      if (choice == null) return null;
+
+      final String name;
+      final bool refunded;
+      if (choice.reduces) {
+        final tagId = choice.tag.id;
+        final opening = tagId == null
+            ? <DateTime, double>{}
+            : await _storage.amountsForTag(tagId);
+        final tag = await TransactionCategoryAssigner.instance.refund(
+          transaction: transaction,
+          name: choice.tag.name,
+          type: choice.tag.type,
+          opening: opening,
+        );
+        if (tag == null) return null;
+        name = tag.name;
+        refunded = true;
+      } else {
+        final tag = await TransactionCategoryAssigner.instance.assign(
+          transaction: transaction,
+          name: choice.tag.name,
+          type: choice.tag.type,
+        );
+        name = tag.name;
+        refunded = false;
+      }
+      final next = [...items];
+      next[index] = refunded
+          ? chooseInboxRefund(item, name)
+          : chooseInboxCategory(item, name);
+      items = next;
+      await _write();
+      notifyListeners();
+      return name;
+    });
+  }
+
   bool _choosableCategory(String name) {
     final trimmed = name.trim().toLowerCase();
     return trimmed.isNotEmpty && trimmed != 'others';
+  }
+
+  Future<bool> _wasHandPicked(TransactionEntity transaction) async {
+    final id = transaction.id;
+    if (id == null) return false;
+    return (await ManualCategoryGuard.ids()).contains(id);
+  }
+
+  /// A hand-picked refund moved cash onto another day. Putting the transfer
+  /// back in a normal category, or clearing it, returns that cash.
+  /// [handPicked] is read before the category write, which marks the choice.
+  Future<void> _moveRefundCashBack(
+    TransactionEntity transaction, {
+    required bool handPicked,
+  }) async {
+    await _applyHistoryShifts(
+      undoRefundCashShifts(
+        debit: transaction.type == TransactionType.debit,
+        transactionDay: transaction.date,
+        slices: sumCategorySlices(slicesFromTransaction(transaction)),
+        handPicked: handPicked,
+      ),
+    );
+  }
+
+  Future<void> _applyHistoryShifts(List<HistoryCashShift> shifts) async {
+    for (final shift in shifts) {
+      await _storage.applyAmountDeltaToHistory(shift.day, shift.delta);
+    }
   }
 
   Future<T> _serial<T>(Future<T> Function() action) {

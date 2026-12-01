@@ -1580,18 +1580,33 @@ enum _DictionaryWordPhase { messages, inbox, words }
 /// Pick a bank message and link boxed words to a category, without a template.
 class SmsDictionaryWordPage extends StatefulWidget {
   final SmsTemplateBank bank;
+  final SmsTemplateStoredMessage? initialMessage;
 
-  const SmsDictionaryWordPage({super.key, required this.bank});
+  const SmsDictionaryWordPage({
+    super.key,
+    required this.bank,
+    this.initialMessage,
+  });
 
   @override
   State<SmsDictionaryWordPage> createState() => _SmsDictionaryWordPageState();
 }
 
 class _SmsDictionaryWordPageState extends State<SmsDictionaryWordPage> {
-  _DictionaryWordPhase _phase = _DictionaryWordPhase.messages;
+  late _DictionaryWordPhase _phase;
   SmsTemplateStoredMessage? _message;
   final List<SmsTextRange> _selected = [];
   bool _saving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final initial = widget.initialMessage;
+    _message = initial;
+    _phase = initial == null
+        ? _DictionaryWordPhase.messages
+        : _DictionaryWordPhase.words;
+  }
 
   void _back() {
     if (_phase == _DictionaryWordPhase.messages) {
