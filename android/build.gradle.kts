@@ -23,9 +23,7 @@ subprojects {
 }
 
 subprojects {
-    afterEvaluate {
-        if (!plugins.hasPlugin("com.android.library")) return@afterEvaluate
-        val library = extensions.findByType(BaseExtension::class.java) ?: return@afterEvaluate
+    plugins.withId("com.android.library") {
         val required = rootProject.project(":app")
             .extensions.findByType(BaseExtension::class.java)
             ?.compileSdkVersion
@@ -33,12 +31,15 @@ subprojects {
             ?.substringBefore(".")
             ?.toIntOrNull()
             ?: 36
-        val current = library.compileSdkVersion
-            ?.removePrefix("android-")
-            ?.substringBefore(".")
-            ?.toIntOrNull()
-        if (current != null && current < required) {
-            library.compileSdkVersion(required)
+        // afterEvaluate is too late: AGP already recorded compileSdk 34.
+        extensions.configure<com.android.build.api.variant.LibraryAndroidComponentsExtension>(
+            "androidComponents",
+        ) {
+            finalizeDsl { ext ->
+                if ((ext.compileSdk ?: 0) < required) {
+                    ext.compileSdk = required
+                }
+            }
         }
     }
 }
