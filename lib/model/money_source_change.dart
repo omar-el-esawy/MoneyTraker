@@ -55,6 +55,10 @@ class MoneySourceChange {
   final String? note;
   final String? operationKey;
 
+  /// Change in held-aside money for this row.
+  /// Positive when money was held, negative when spend came from held.
+  final double heldDelta;
+
   const MoneySourceChange({
     this.id,
     required this.sourceId,
@@ -64,7 +68,11 @@ class MoneySourceChange {
     required this.type,
     this.note,
     this.operationKey,
+    this.heldDelta = 0,
   });
+
+  /// History and totals follow owned money, so held movements drop out.
+  double get ownedDelta => deltaAmount - heldDelta;
 
   Map<String, dynamic> toMap() {
     return {
@@ -76,6 +84,7 @@ class MoneySourceChange {
       'type': type.dbValue,
       'note': note,
       'operationKey': operationKey,
+      'heldDelta': heldDelta,
     };
   }
 
@@ -89,6 +98,7 @@ class MoneySourceChange {
       type: MoneySourceChangeTypeDb.fromDb(map['type'] as String),
       note: map['note'] as String?,
       operationKey: map['operationKey'] as String?,
+      heldDelta: (map['heldDelta'] as num?)?.toDouble() ?? 0,
     );
   }
 }

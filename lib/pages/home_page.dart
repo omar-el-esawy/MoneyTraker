@@ -301,8 +301,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         // No previous day but there are later days; use the first known day's total as base.
         baseTotal = _historyDays.first.totalAmount;
       } else {
-        // No history at all — use current total across sources.
-        baseTotal = _getTotalMoney();
+        // No history at all — use current owned total across sources.
+        baseTotal = _getOwnedTotalMoney();
       }
 
       final newDay = TotalMoneyDay.create(
@@ -399,17 +399,19 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final index = _sources.indexWhere((e) => e.id == id);
     if (index != -1) {
       final oldSource = _sources[index];
+      final nextHidden = oldSource.hiddenAmount > newAmount
+          ? newAmount
+          : oldSource.hiddenAmount;
       final updatedSource = oldSource.copyWith(
         name: newName,
         amount: newAmount,
-        hiddenAmount: oldSource.hiddenAmount > newAmount
-            ? newAmount
-            : oldSource.hiddenAmount,
+        hiddenAmount: nextHidden,
       );
       setState(() {
         _sources[index] = updatedSource;
       });
       await _storage.updateMoneySource(updatedSource);
+      final heldDelta = nextHidden - oldSource.hiddenAmount;
       await _storage.addMoneySourceChange(
         MoneySourceChange(
           sourceId: id,
@@ -420,13 +422,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           note: oldSource.name == newName
               ? null
               : 'Renamed from ${oldSource.name}',
+          heldDelta: heldDelta,
         ),
       );
-      final delta = newAmount - oldSource.amount;
+      final ownedDelta = updatedSource.visibleAmount - oldSource.visibleAmount;
       if (effectiveDate == null) {
         await _addOrUpdateTodayHistory();
-      } else if (delta.abs() > 0.0000001) {
-        await _applyDeltaToHistory(effectiveDate, delta);
+      } else if (ownedDelta.abs() > 0.0000001) {
+        await _applyDeltaToHistory(effectiveDate, ownedDelta);
       }
     }
   }
@@ -438,12 +441,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     setState(() {});
   }
 
-  double _getTotalMoney() {
-    return _sources.fold(0.0, (sum, e) => sum + e.amount);
-  }
-
-  double _heldAsideTotal() {
-    return _sources.fold(0.0, (sum, source) => sum + source.hiddenAmount);
+  double _getOwnedTotalMoney() {
+    return _sources.fold(0.0, (sum, source) => sum + source.visibleAmount);
   }
 
   Future<void> _setHiddenAmount(String name, double hidden) async {
@@ -462,11 +461,16 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _sources[index] = updated;
     });
     await _storage.updateMoneySource(updated);
+    await _storage.applyAmountDeltaToHistory(
+      DateTime.now(),
+      source.hiddenAmount - next,
+    );
+    _historyDays = await _storage.getTotalMoneyDays();
   }
 
   Future<int?> _addOrUpdateTodayHistory() async {
     final today = DateTime.now();
-    final total = _getTotalMoney();
+    final total = _getOwnedTotalMoney();
 
     // Ensure history is sorted by date
     _historyDays.sort((a, b) => a.date.compareTo(b.date));
@@ -570,13 +574,33 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     DateTime? effectiveDate,
     int? refundTagId,
     String? refundName,
+    bool held = false,
+    bool fromHeld = false,
   }) async {
     final idx = _sources.indexWhere((s) => s.name == name);
     if (idx == -1) return;
     final src = _sources[idx];
     if (src.id == null) return;
 
-    final updated = src.copyWith(amount: src.amount + delta);
+    final afterAmount = src.amount + delta;
+    var nextHidden = src.hiddenAmount;
+    var heldDelta = 0.0;
+    if (held && delta > 0) {
+      heldDelta = delta;
+      nextHidden = src.hiddenAmount + delta;
+    } else if (fromHeld && delta < 0) {
+      final take = src.hiddenAmount < -delta ? src.hiddenAmount : -delta;
+      heldDelta = -take;
+      nextHidden = src.hiddenAmount - take;
+    }
+    if (nextHidden > afterAmount) {
+      final overflow = nextHidden - (afterAmount < 0 ? 0 : afterAmount);
+      heldDelta -= overflow;
+      nextHidden = afterAmount < 0 ? 0 : afterAmount;
+    }
+    if (nextHidden < 0) nextHidden = 0;
+
+    final updated = src.copyWith(amount: afterAmount, hiddenAmount: nextHidden);
     setState(() {
       _sources[idx] = updated;
     });
@@ -590,23 +614,37 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         type: delta >= 0
             ? MoneySourceChangeType.add
             : MoneySourceChangeType.subtract,
-        note: refundName == null ? null : 'Refund from $refundName',
+        note: held
+            ? 'Held aside'
+            : fromHeld
+            ? 'From held aside'
+            : refundName == null
+            ? null
+            : 'Refund from $refundName',
+        heldDelta: heldDelta,
       ),
     );
+    final ownedDelta = delta - heldDelta;
     int? targetDayId;
     if (effectiveDate == null) {
       targetDayId = await _addOrUpdateTodayHistory();
+    } else if (ownedDelta.abs() > 0.0000001) {
+      targetDayId = await _applyDeltaToHistory(effectiveDate, ownedDelta);
     } else {
-      targetDayId = await _applyDeltaToHistory(effectiveDate, delta);
+      targetDayId = await _applyDeltaToHistory(effectiveDate, 0);
     }
 
     if (targetDayId == null) return;
+    if (ownedDelta.abs() <= 0.0000001) {
+      await _storage.rebuildAutoBalanceForDay(targetDayId);
+      return;
+    }
 
     if (refundTagId != null && delta.abs() > 0) {
       await _storage.adjustCategorizedAmount(
         date: effectiveDate ?? DateTime.now(),
         tagId: refundTagId,
-        delta: -delta.abs(),
+        delta: -ownedDelta.abs(),
       );
       return;
     }
@@ -618,7 +656,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         name: normalizedCategory,
         type: tagType,
       );
-      final amountToCategorize = (categoryAmount ?? delta.abs()).abs();
+      final amountToCategorize = (categoryAmount ?? ownedDelta.abs()).abs();
       if (amountToCategorize > 0.0000001 && tag.id != null) {
         final existing = await _storage.getDeltaEntriesForDay(targetDayId);
         final current = existing
@@ -693,8 +731,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Future<void> _openNotifications() async {
     await Navigator.of(context).pushNamed('/notifications');
     if (!mounted) return;
-    setState(() => _insightsRevision++);
-    await _reloadHistoryDaysOnly();
+    final sources = await _storage.getMoneySources();
+    final history = await _storage.getTotalMoneyDays();
+    if (!mounted) return;
+    setState(() {
+      _sources = sources;
+      _historyDays = history;
+      _insightsRevision++;
+    });
   }
 
   Future<void> _syncSms() async {
@@ -801,6 +845,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               DateTime? effectiveDate,
               int? refundTagId,
               String? refundName,
+              bool held = false,
             }) => _adjustMoneySourceByName(
               name,
               delta,
@@ -809,6 +854,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               effectiveDate: effectiveDate,
               refundTagId: refundTagId,
               refundName: refundName,
+              held: held,
             ),
         onQuickSubtract:
             (
@@ -819,6 +865,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               DateTime? effectiveDate,
               int? refundTagId,
               String? refundName,
+              bool fromHeld = false,
             }) => _adjustMoneySourceByName(
               name,
               -delta,
@@ -827,6 +874,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               effectiveDate: effectiveDate,
               refundTagId: refundTagId,
               refundName: refundName,
+              fromHeld: fromHeld,
             ),
         onTransfer: (from, to, amount, {DateTime? effectiveDate}) =>
             _transferBetweenSources(
@@ -841,7 +889,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       ),
       HistoryPage(
         historyDays: _historyDays,
-        heldAmount: _heldAsideTotal(),
         showAmounts: _showAmounts,
         headerAction: _notificationBell(),
       ),

@@ -123,6 +123,52 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     }
   }
 
+  Future<void> _markHeld(InboxItem item) async {
+    if (_savingId != null) return;
+    setState(() => _savingId = item.id);
+    try {
+      await InboxStore.instance.markHeld(item.id);
+    } catch (e) {
+      debugPrint('Holding money failed: $e');
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            item.debit == true
+                ? (_arabic
+                      ? 'مفيش فلوس Held على المصدر ده.'
+                      : 'This source has no held money.')
+                : (_arabic
+                      ? 'متعذر تعليم الفلوس دي Held.'
+                      : 'Could not mark that money as held.'),
+          ),
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _savingId = null);
+    }
+  }
+
+  Future<void> _unmarkHeld(InboxItem item) async {
+    if (_savingId != null) return;
+    setState(() => _savingId = item.id);
+    try {
+      await InboxStore.instance.unmarkHeld(item.id);
+    } catch (e) {
+      debugPrint('Undoing held money failed: $e');
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            _arabic ? 'متعذر التراجع.' : 'Could not undo that choice.',
+          ),
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _savingId = null);
+    }
+  }
+
   Future<void> _skip(InboxItem item) async {
     if (_savingId != null) return;
     setState(() => _savingId = item.id);
@@ -577,7 +623,27 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
             style: Theme.of(context).textTheme.bodyMedium,
           ),
         ],
-        if (item.refunded || item.chosenName != null) ...[
+        if (item.held) ...[
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  item.debit == true
+                      ? (arabic ? 'اتخصم من الـ Held' : 'Taken from held')
+                      : (arabic ? 'Held aside' : 'Held aside'),
+                  style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                    color: AppConstants.primaryColor,
+                  ),
+                ),
+              ),
+              TextButton(
+                onPressed: _savingId == null ? () => _unmarkHeld(item) : null,
+                child: Text(arabic ? 'تراجع' : 'Undo'),
+              ),
+            ],
+          ),
+        ] else if (item.refunded || item.chosenName != null) ...[
           const SizedBox(height: 10),
           Row(
             children: [
@@ -603,6 +669,18 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
               ),
             ],
           ),
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: ActionChip(
+              avatar: const Icon(Icons.visibility_off_outlined, size: 18),
+              label: Text(
+                debit
+                    ? (arabic ? 'من الـ Held' : 'From held')
+                    : (arabic ? 'Held aside' : 'Held aside'),
+              ),
+              onPressed: _savingId == null ? () => _markHeld(item) : null,
+            ),
+          ),
         ] else if (item.categorySkipped) ...[
           const SizedBox(height: 10),
           Row(
@@ -620,6 +698,18 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                 child: Text(arabic ? 'تراجع' : 'Undo'),
               ),
             ],
+          ),
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: ActionChip(
+              avatar: const Icon(Icons.visibility_off_outlined, size: 18),
+              label: Text(
+                debit
+                    ? (arabic ? 'من الـ Held' : 'From held')
+                    : (arabic ? 'Held aside' : 'Held aside'),
+              ),
+              onPressed: _savingId == null ? () => _markHeld(item) : null,
+            ),
           ),
         ] else if (item.needsCategory) ...[
           const SizedBox(height: 4),
@@ -674,6 +764,15 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
               ActionChip(
                 label: Text(arabic ? 'من غير تصنيف' : 'No category'),
                 onPressed: _savingId == null ? () => _skip(item) : null,
+              ),
+              ActionChip(
+                avatar: const Icon(Icons.visibility_off_outlined, size: 18),
+                label: Text(
+                  debit
+                      ? (arabic ? 'من الـ Held' : 'From held')
+                      : (arabic ? 'Held aside' : 'Held aside'),
+                ),
+                onPressed: _savingId == null ? () => _markHeld(item) : null,
               ),
             ],
           ),

@@ -45,7 +45,7 @@ class MoneyStorage {
 
     return await openDatabase(
       path,
-      version: 10,
+      version: 11,
       onCreate: (db, version) async {
         await db.execute('''
           CREATE TABLE missions (
@@ -132,6 +132,7 @@ class MoneyStorage {
             type TEXT NOT NULL,
             note TEXT,
             operationKey TEXT,
+            heldDelta REAL NOT NULL DEFAULT 0,
             FOREIGN KEY(sourceId) REFERENCES money_sources(id) ON DELETE CASCADE
           )
         ''');
@@ -281,6 +282,21 @@ class MoneyStorage {
               'ALTER TABLE money_sources ADD COLUMN hiddenAmount REAL NOT NULL DEFAULT 0',
             );
           }
+        }
+
+        if (oldVersion < 11) {
+          final changeColumns = await db.rawQuery(
+            "PRAGMA table_info('money_source_changes')",
+          );
+          final hasHeldDelta = changeColumns.any(
+            (column) => column['name'] == 'heldDelta',
+          );
+          if (!hasHeldDelta) {
+            await db.execute(
+              'ALTER TABLE money_source_changes ADD COLUMN heldDelta REAL NOT NULL DEFAULT 0',
+            );
+          }
+          await _convertHistoryToOwnedMoney(db);
         }
       },
     );
@@ -454,9 +470,15 @@ class MoneyStorage {
       }
 
       final afterAmount = beforeAmount + delta;
+      var nextHidden = source.hiddenAmount;
+      var overflowHeld = 0.0;
+      if (nextHidden > afterAmount) {
+        overflowHeld = nextHidden - (afterAmount < 0 ? 0 : afterAmount);
+        nextHidden = afterAmount < 0 ? 0 : afterAmount;
+      }
       await txn.update(
         'money_sources',
-        source.copyWith(amount: afterAmount).toMap(),
+        source.copyWith(amount: afterAmount, hiddenAmount: nextHidden).toMap(),
         where: 'id = ?',
         whereArgs: [sourceId],
       );
@@ -470,10 +492,11 @@ class MoneyStorage {
             : MoneySourceChangeType.add,
         note: note,
         operationKey: operationKey,
+        heldDelta: overflowHeld > 0 ? -overflowHeld : 0,
       );
       final map = change.toMap()..remove('id');
       await txn.insert('money_source_changes', map);
-      await _applyAmountDeltaToHistoryTxn(txn, date, delta);
+      await _applyAmountDeltaToHistoryTxn(txn, date, delta + overflowHeld);
       return MoneySourceDeltaResult(
         sourceId: sourceId,
         newlyApplied: true,
@@ -553,6 +576,20 @@ class MoneyStorage {
     await db.update(
       'money_source_changes',
       {'createdAt': createdAt.toIso8601String()},
+      where: 'id = ?',
+      whereArgs: [id],
+    );
+  }
+
+  Future<void> updateMoneySourceChangeHeld(
+    int id, {
+    required double heldDelta,
+    String? note,
+  }) async {
+    final db = await database;
+    await db.update(
+      'money_source_changes',
+      {'heldDelta': heldDelta, 'note': note},
       where: 'id = ?',
       whereArgs: [id],
     );
@@ -666,10 +703,7 @@ class MoneyStorage {
         baseTotal = days.first.totalAmount;
       } else {
         final sourceRows = await txn.query('money_sources');
-        final sourceTotal = sourceRows.fold<double>(
-          0,
-          (sum, row) => sum + ((row['amount'] as num?)?.toDouble() ?? 0),
-        );
+        final sourceTotal = _ownedTotalFromSourceRows(sourceRows);
         baseTotal = sourceTotal - delta;
       }
       final day = TotalMoneyDay.create(
@@ -1200,7 +1234,7 @@ class MoneyStorage {
   }
 
   // ---------------- Backup ----------------
-  static const int backupSchemaVersion = 6;
+  static const int backupSchemaVersion = 7;
 
   Future<Map<String, dynamic>> exportBackupJson() async {
     final db = await database;
@@ -1214,6 +1248,7 @@ class MoneyStorage {
 
     return {
       'schemaVersion': backupSchemaVersion,
+      'historyOwned': true,
       'exportedAt': DateTime.now().toIso8601String(),
       'missions': missions,
       'money_sources': sources,
@@ -1314,6 +1349,40 @@ class MoneyStorage {
           conflictAlgorithm: ConflictAlgorithm.replace,
         );
       }
+
+      if (json['historyOwned'] != true) {
+        await _convertHistoryToOwnedMoney(txn);
+      }
     });
+  }
+
+  double _ownedTotalFromSourceRows(List<Map<String, Object?>> sourceRows) {
+    return sourceRows.fold<double>(0, (sum, row) {
+      final amount = (row['amount'] as num?)?.toDouble() ?? 0;
+      final hidden = (row['hiddenAmount'] as num?)?.toDouble() ?? 0;
+      final owned = amount - hidden;
+      return sum + (owned < 0 ? 0 : owned);
+    });
+  }
+
+  /// Older history stored the real balance. Owned history drops held money.
+  Future<void> _convertHistoryToOwnedMoney(DatabaseExecutor db) async {
+    final sourceRows = await db.query('money_sources');
+    final held = sourceRows.fold<double>(
+      0,
+      (sum, row) => sum + ((row['hiddenAmount'] as num?)?.toDouble() ?? 0),
+    );
+    if (held.abs() <= 0.0000001) return;
+    final days = await db.query('total_money_days');
+    for (final day in days) {
+      final id = day['id'];
+      final total = (day['totalAmount'] as num?)?.toDouble() ?? 0;
+      await db.update(
+        'total_money_days',
+        {'totalAmount': total - held},
+        where: 'id = ?',
+        whereArgs: [id],
+      );
+    }
   }
 }

@@ -13,6 +13,7 @@ import 'package:money_traker/services/category_prediction.dart';
 import 'package:money_traker/services/category_suggestions.dart';
 import 'package:money_traker/services/inbox_logic.dart';
 import 'package:money_traker/services/prediction_history.dart';
+import 'package:money_traker/services/held_money.dart';
 import 'package:money_traker/services/manual_category_guard.dart';
 import 'package:money_traker/services/sms_category_applier.dart';
 import 'package:money_traker/services/transaction_category_assigner.dart';
@@ -198,15 +199,64 @@ class InboxStore extends ChangeNotifier {
       if (transaction == null) {
         throw StateError('Transaction is no longer saved');
       }
-      final handPicked = await _wasHandPicked(transaction);
+      if (item.held) {
+        await HeldMoneyService.instance.unmarkInboxHeld(item);
+      }
+      final latest = await _db.getTransactionById(transactionId) ?? transaction;
+      final handPicked = await _wasHandPicked(latest);
       final tag = await TransactionCategoryAssigner.instance.assign(
-        transaction: transaction,
+        transaction: latest,
         name: name,
         type: choice.type,
       );
-      await _moveRefundCashBack(transaction, handPicked: handPicked);
+      await _moveRefundCashBack(latest, handPicked: handPicked);
       final next = [...items];
       next[index] = chooseInboxCategory(item, tag.name);
+      items = next;
+      await _write();
+      notifyListeners();
+    });
+  }
+
+  Future<double> heldAvailable(InboxItem item) async {
+    final sourceId = await HeldMoneyService.instance.sourceIdForInbox(item);
+    if (sourceId == null) return 0;
+    return HeldMoneyService.instance.heldOnSource(sourceId);
+  }
+
+  Future<void> markHeld(String itemId) {
+    return _serial(() async {
+      if (!_loaded) {
+        await _read();
+        _loaded = true;
+      }
+      final index = items.indexWhere((item) => item.id == itemId);
+      if (index < 0) return;
+      final item = items[index];
+      if (item.kind != InboxKind.transaction) return;
+      if (item.held) return;
+      final heldAmount = await HeldMoneyService.instance.markInboxHeld(item);
+      final next = [...items];
+      next[index] = chooseInboxHeld(item, heldAmount);
+      items = next;
+      await _write();
+      notifyListeners();
+    });
+  }
+
+  Future<void> unmarkHeld(String itemId) {
+    return _serial(() async {
+      if (!_loaded) {
+        await _read();
+        _loaded = true;
+      }
+      final index = items.indexWhere((item) => item.id == itemId);
+      if (index < 0) return;
+      final item = items[index];
+      if (!item.held) return;
+      await HeldMoneyService.instance.unmarkInboxHeld(item);
+      final next = [...items];
+      next[index] = clearInboxHeld(item);
       items = next;
       await _write();
       notifyListeners();
@@ -323,7 +373,7 @@ class InboxStore extends ChangeNotifier {
       if (!cashAlreadyOnRefundDay) {
         await _applyHistoryShifts(
           moveRecordedCashShifts(
-            delta: change?.deltaAmount ?? signed,
+            delta: change?.ownedDelta ?? signed,
             from: transaction.date,
             to: recordedAt,
           ),

@@ -15,16 +15,12 @@ import 'package:money_traker/tour/app_tour.dart';
 class HistoryPage extends StatefulWidget {
   final List<TotalMoneyDay> historyDays;
 
-  /// Money held for someone else. Taken off displayed balances only,
-  /// so day-to-day changes stay the same.
-  final double heldAmount;
   final bool showAmounts;
   final Widget? headerAction;
 
   const HistoryPage({
     super.key,
     required this.historyDays,
-    this.heldAmount = 0,
     this.showAmounts = true,
     this.headerAction,
   });
@@ -75,7 +71,7 @@ class _HistoryPageState extends State<HistoryPage> {
     setState(() => _deltaSummariesByDayId = summaries);
   }
 
-  double _ownedTotal(double total) => total - widget.heldAmount;
+  double _ownedTotal(double total) => total;
 
   /// Later days show today minus yesterday.
   /// The first day shows only the categories the user saved. No categories is 0.

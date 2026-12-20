@@ -70,8 +70,14 @@ class _SourceHistoryPageState extends State<SourceHistoryPage> {
         title: const Text('Delete change'),
         content: const Text('Delete this change card from history?'),
         actions: [
-          TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('Cancel')),
-          TextButton(onPressed: () => Navigator.of(ctx).pop(true), child: const Text('Delete')),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Delete'),
+          ),
         ],
       ),
     );
@@ -84,7 +90,8 @@ class _SourceHistoryPageState extends State<SourceHistoryPage> {
 
   @override
   Widget build(BuildContext context) {
-    final asc = [..._changes]..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+    final asc = [..._changes]
+      ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
     final chartData = asc
         .map(
           (c) => TotalMoneyDay(
@@ -112,7 +119,9 @@ class _SourceHistoryPageState extends State<SourceHistoryPage> {
                   padding: const EdgeInsets.symmetric(horizontal: 16),
                   child: Text(
                     'Changes',
-                    style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
                   ),
                 ),
                 const SizedBox(height: 8),
@@ -124,22 +133,28 @@ class _SourceHistoryPageState extends State<SourceHistoryPage> {
                 else
                   ..._changes.map((change) {
                     final sign = change.deltaAmount >= 0 ? '+' : '';
-                    final deltaColor =
-                        widget.showAmounts
-                            ? (change.deltaAmount >= 0
-                                ? const Color(0xFF1B5E20)
-                                : const Color(0xFFD32F2F))
-                            : const Color(0xFF6B7280);
-                    final time = DateFormat('yyyy-MM-dd HH:mm').format(change.createdAt);
+                    final deltaColor = widget.showAmounts
+                        ? (change.deltaAmount >= 0
+                              ? const Color(0xFF1B5E20)
+                              : const Color(0xFFD32F2F))
+                        : const Color(0xFF6B7280);
+                    final time = DateFormat(
+                      'yyyy-MM-dd HH:mm',
+                    ).format(change.createdAt);
 
                     return Slidable(
-                      key: ValueKey(change.id ?? '${change.sourceId}-${change.createdAt.toIso8601String()}'),
+                      key: ValueKey(
+                        change.id ??
+                            '${change.sourceId}-${change.createdAt.toIso8601String()}',
+                      ),
                       endActionPane: ActionPane(
                         motion: const DrawerMotion(),
                         children: [
                           SlidableAction(
                             onPressed: (_) => _deleteChange(change),
-                            backgroundColor: Theme.of(context).colorScheme.error,
+                            backgroundColor: Theme.of(
+                              context,
+                            ).colorScheme.error,
                             foregroundColor: Colors.white,
                             icon: Icons.delete,
                             label: 'Delete',
@@ -147,10 +162,17 @@ class _SourceHistoryPageState extends State<SourceHistoryPage> {
                         ],
                       ),
                       child: Card(
-                        margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                        margin: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 6,
+                        ),
                         child: ListTile(
                           title: Text(_typeLabel(change.type)),
-                          subtitle: Text(time),
+                          subtitle: Text(
+                            change.heldDelta.abs() > 0.0000001
+                                ? '$time · Held ${change.heldDelta.toStringAsFixed(2)}'
+                                : time,
+                          ),
                           trailing: Column(
                             mainAxisAlignment: MainAxisAlignment.center,
                             crossAxisAlignment: CrossAxisAlignment.end,
@@ -185,4 +207,3 @@ class _SourceHistoryPageState extends State<SourceHistoryPage> {
     );
   }
 }
-

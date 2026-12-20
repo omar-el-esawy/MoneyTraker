@@ -24,7 +24,17 @@ class SmsSourceApplier {
     if (source == null || source.id == null) return false;
 
     final delta = debit ? -amount : amount;
-    final updated = source.copyWith(amount: source.amount + delta);
+    final afterAmount = source.amount + delta;
+    var nextHidden = source.hiddenAmount;
+    var overflowHeld = 0.0;
+    if (nextHidden > afterAmount) {
+      overflowHeld = nextHidden - (afterAmount < 0 ? 0 : afterAmount);
+      nextHidden = afterAmount < 0 ? 0 : afterAmount;
+    }
+    final updated = source.copyWith(
+      amount: afterAmount,
+      hiddenAmount: nextHidden,
+    );
     await _storage.updateMoneySource(updated);
     await _storage.addMoneySourceChange(
       MoneySourceChange(
@@ -36,9 +46,10 @@ class SmsSourceApplier {
             ? MoneySourceChangeType.subtract
             : MoneySourceChangeType.add,
         note: note,
+        heldDelta: overflowHeld > 0 ? -overflowHeld : 0,
       ),
     );
-    await _storage.applyAmountDeltaToHistory(date, delta);
+    await _storage.applyAmountDeltaToHistory(date, delta + overflowHeld);
     return true;
   }
 

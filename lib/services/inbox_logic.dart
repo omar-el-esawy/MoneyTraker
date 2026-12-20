@@ -23,6 +23,8 @@ class InboxItem {
   final String? chosenName;
   final bool refunded;
   final bool categorySkipped;
+  final bool held;
+  final double heldAmount;
   final String? version;
   final int? buildNumber;
   final String? downloadUrl;
@@ -46,6 +48,8 @@ class InboxItem {
     this.chosenName,
     this.refunded = false,
     this.categorySkipped = false,
+    this.held = false,
+    this.heldAmount = 0,
     this.version,
     this.buildNumber,
     this.downloadUrl,
@@ -61,6 +65,8 @@ class InboxItem {
     bool clearChosenName = false,
     bool? refunded,
     bool? categorySkipped,
+    bool? held,
+    double? heldAmount,
   }) {
     return InboxItem(
       id: id,
@@ -79,6 +85,8 @@ class InboxItem {
       chosenName: clearChosenName ? null : (chosenName ?? this.chosenName),
       refunded: refunded ?? this.refunded,
       categorySkipped: categorySkipped ?? this.categorySkipped,
+      held: held ?? this.held,
+      heldAmount: heldAmount ?? this.heldAmount,
       version: version,
       buildNumber: buildNumber,
       downloadUrl: downloadUrl,
@@ -104,6 +112,8 @@ class InboxItem {
     'chosenName': chosenName,
     'refunded': refunded,
     'categorySkipped': categorySkipped,
+    'held': held,
+    'heldAmount': heldAmount,
     'version': version,
     'buildNumber': buildNumber,
     'downloadUrl': downloadUrl,
@@ -148,6 +158,8 @@ class InboxItem {
       chosenName: json['chosenName']?.toString(),
       refunded: json['refunded'] == true,
       categorySkipped: json['categorySkipped'] == true,
+      held: json['held'] == true,
+      heldAmount: (json['heldAmount'] as num?)?.toDouble() ?? 0,
       version: json['version']?.toString(),
       buildNumber: (json['buildNumber'] as num?)?.toInt(),
       downloadUrl: json['downloadUrl']?.toString(),
@@ -371,6 +383,28 @@ InboxItem chooseInboxCategory(InboxItem item, String name) {
     categorySkipped: false,
     chosenName: name,
     refunded: false,
+    held: false,
+    heldAmount: 0,
+  );
+}
+
+InboxItem chooseInboxHeld(InboxItem item, double heldAmount) {
+  return item.copyWith(
+    needsCategory: false,
+    categorySkipped: true,
+    clearChosenName: true,
+    refunded: false,
+    held: true,
+    heldAmount: heldAmount,
+  );
+}
+
+InboxItem clearInboxHeld(InboxItem item) {
+  return item.copyWith(
+    needsCategory: true,
+    categorySkipped: false,
+    held: false,
+    heldAmount: 0,
   );
 }
 

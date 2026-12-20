@@ -22,6 +22,7 @@ void main() {
     await pump(tester, isAdd: true);
     expect(find.text('Add money'), findsOneWidget);
     expect(find.text('Refund'), findsOneWidget);
+    expect(find.text('Held aside'), findsOneWidget);
   });
 
   testWidgets('manual subtract offers a refund', (tester) async {
@@ -75,5 +76,29 @@ void main() {
 
     expect(save.refundTagId, 7);
     expect(save.effectiveDate, isNull);
+  });
+
+  test('held money skips the category and the refund', () {
+    final today = DateTime(2026, 12, 20);
+    final save = quickAdjustmentSave(
+      amount: 50,
+      now: today,
+      details: QuickAdjustmentDetailsResult(
+        categoryName: 'Gift',
+        selectedDate: today,
+        held: true,
+        refund: RefundTarget(
+          day: today,
+          tagId: 7,
+          name: 'Uber',
+          type: TagType.expense,
+          amount: 80,
+        ),
+      ),
+    );
+
+    expect(save.held, isTrue);
+    expect(save.categoryName, isNull);
+    expect(save.refundTagId, isNull);
   });
 }

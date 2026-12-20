@@ -12,11 +12,13 @@ class QuickAdjustmentDetailsResult {
   final String? categoryName;
   final DateTime selectedDate;
   final RefundTarget? refund;
+  final bool held;
 
   const QuickAdjustmentDetailsResult({
     required this.categoryName,
     required this.selectedDate,
     this.refund,
+    this.held = false,
   });
 }
 
@@ -27,6 +29,7 @@ class QuickAdjustmentSave {
   final DateTime? effectiveDate;
   final int? refundTagId;
   final String? refundName;
+  final bool held;
 
   const QuickAdjustmentSave({
     this.categoryName,
@@ -34,6 +37,7 @@ class QuickAdjustmentSave {
     this.effectiveDate,
     this.refundTagId,
     this.refundName,
+    this.held = false,
   });
 }
 
@@ -49,19 +53,21 @@ QuickAdjustmentSave quickAdjustmentSave({
     details.selectedDate.day,
   );
   final today = DateTime(clock.year, clock.month, clock.day);
-  final refund = details.refund;
+  final refund = details.held ? null : details.refund;
   final isToday =
       selected.year == today.year &&
       selected.month == today.month &&
       selected.day == today.day;
   return QuickAdjustmentSave(
-    categoryName: refund == null ? details.categoryName : null,
-    categoryAmount: refund == null && details.categoryName != null
-        ? amount
-        : null,
+    categoryName: details.held || refund != null ? null : details.categoryName,
+    categoryAmount:
+        details.held || refund != null || details.categoryName == null
+        ? null
+        : amount,
     effectiveDate: isToday ? null : selected,
     refundTagId: refund?.tagId,
     refundName: refund?.name,
+    held: details.held,
   );
 }
 
@@ -72,6 +78,7 @@ class QuickAdjustmentDetailsPage extends StatefulWidget {
   final List<Tag> categories;
   final Map<int, int> usageByTagId;
   final List<CategorySpendSample> history;
+  final double heldAvailable;
 
   const QuickAdjustmentDetailsPage({
     super.key,
@@ -81,6 +88,7 @@ class QuickAdjustmentDetailsPage extends StatefulWidget {
     required this.categories,
     this.usageByTagId = const {},
     this.history = const [],
+    this.heldAvailable = 0,
   });
 
   @override
@@ -98,6 +106,7 @@ class _QuickAdjustmentDetailsPageState
   String? _selectedCategory;
   bool _usingCustomCategory = false;
   RefundTarget? _refund;
+  bool _held = false;
 
   @override
   void initState() {
@@ -187,9 +196,10 @@ class _QuickAdjustmentDetailsPageState
 
     Navigator.of(context).pop(
       QuickAdjustmentDetailsResult(
-        categoryName: _refund == null ? categoryName : null,
+        categoryName: _held || _refund != null ? null : categoryName,
         selectedDate: _selectedDate,
-        refund: _refund,
+        refund: _held ? null : _refund,
+        held: _held,
       ),
     );
   }
@@ -278,8 +288,31 @@ class _QuickAdjustmentDetailsPageState
             ),
           ),
           const SizedBox(height: 12),
+          if (widget.isAdd || widget.heldAvailable > 0.0000001)
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              secondary: Icon(Icons.visibility_off_outlined, color: accent),
+              title: Text(widget.isAdd ? 'Held aside' : 'Take from held'),
+              subtitle: Text(
+                widget.isAdd
+                    ? 'Keep this money out of your total, history, and categories.'
+                    : 'Use held money on this source first. Held left: ${widget.heldAvailable.toStringAsFixed(2)}',
+              ),
+              value: _held,
+              activeThumbColor: accent,
+              onChanged: (value) => setState(() {
+                _held = value;
+                if (value) {
+                  _refund = null;
+                  _selectedCategory = null;
+                  _usingCustomCategory = false;
+                }
+              }),
+            ),
+          if (widget.isAdd || widget.heldAvailable > 0.0000001)
+            const SizedBox(height: 8),
           OutlinedButton.icon(
-            onPressed: _pickRefund,
+            onPressed: _held ? null : _pickRefund,
             icon: const Icon(Icons.undo_rounded),
             label: Text(_refund == null ? 'Refund' : 'Change refund'),
             style: OutlinedButton.styleFrom(
@@ -319,43 +352,45 @@ class _QuickAdjustmentDetailsPageState
               }
             }),
           ),
-          const SizedBox(height: 28),
-          Text(
-            'Category',
-            style: theme.textTheme.titleMedium?.copyWith(
-              fontWeight: FontWeight.w800,
+          if (!_held) ...[
+            const SizedBox(height: 28),
+            Text(
+              'Category',
+              style: theme.textTheme.titleMedium?.copyWith(
+                fontWeight: FontWeight.w800,
+              ),
             ),
-          ),
-          const SizedBox(height: 2),
-          Text(
-            _refund == null
-                ? 'Optional — search, pick one, or just press Done.'
-                : widget.isAdd
-                ? 'Refund from ${_refund!.name}. That expense comes down, and this money lands on that day.'
-                : 'Refund of ${_refund!.name}. That income comes down, and this money leaves on that day.',
-            style: theme.textTheme.bodySmall?.copyWith(
-              color: colors.onSurfaceVariant,
+            const SizedBox(height: 2),
+            Text(
+              _refund == null
+                  ? 'Optional — search, pick one, or just press Done.'
+                  : widget.isAdd
+                  ? 'Refund from ${_refund!.name}. That expense comes down, and this money lands on that day.'
+                  : 'Refund of ${_refund!.name}. That income comes down, and this money leaves on that day.',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: colors.onSurfaceVariant,
+              ),
             ),
-          ),
-          const SizedBox(height: 12),
-          CategoryPicker(
-            categories: widget.categories,
-            suggestionType: widget.isAdd ? TagType.income : TagType.expense,
-            usageByTagId: widget.usageByTagId,
-            history: widget.history,
-            amount: widget.amount,
-            at: _selectedDate,
-            accent: accent,
-            categoryIcon: widget.isAdd
-                ? Icons.arrow_downward_rounded
-                : Icons.arrow_upward_rounded,
-            selectedName: _selectedCategory,
-            usingCustom: _usingCustomCategory,
-            customController: _customCategoryController,
-            customFocus: _customCategoryFocus,
-            onSelectSaved: _selectSavedCategory,
-            onSelectCustom: _selectCustomCategory,
-          ),
+            const SizedBox(height: 12),
+            CategoryPicker(
+              categories: widget.categories,
+              suggestionType: widget.isAdd ? TagType.income : TagType.expense,
+              usageByTagId: widget.usageByTagId,
+              history: widget.history,
+              amount: widget.amount,
+              at: _selectedDate,
+              accent: accent,
+              categoryIcon: widget.isAdd
+                  ? Icons.arrow_downward_rounded
+                  : Icons.arrow_upward_rounded,
+              selectedName: _selectedCategory,
+              usingCustom: _usingCustomCategory,
+              customController: _customCategoryController,
+              customFocus: _customCategoryFocus,
+              onSelectSaved: _selectSavedCategory,
+              onSelectCustom: _selectCustomCategory,
+            ),
+          ],
         ],
       ),
     );

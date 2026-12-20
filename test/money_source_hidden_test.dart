@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:money_traker/model/money_source.dart';
+import 'package:money_traker/services/held_money.dart';
 
 void main() {
   test('held aside stays out of the visible balance', () {
@@ -25,5 +26,12 @@ void main() {
     expect(source.hiddenAmount, 0);
     expect(source.visibleAmount, 50);
     expect(source.toMap()['hiddenAmount'], 0);
+  });
+
+  test('held movements drop out of the owned history change', () {
+    expect(ownedHistoryDelta(delta: 3000, heldDelta: 3000), 0);
+    expect(ownedHistoryDelta(delta: -500, heldDelta: -200), -300);
+    expect(heldTakeForSpend(hidden: 300, spend: 500), 300);
+    expect(heldTakeForSpend(hidden: 300, spend: 120), 120);
   });
 }

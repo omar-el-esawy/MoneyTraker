@@ -38,6 +38,7 @@ class TotalMoneyPage extends StatefulWidget {
     DateTime? effectiveDate,
     int? refundTagId,
     String? refundName,
+    required bool held,
   })
   onQuickAdd;
   final Future<void> Function(
@@ -48,6 +49,7 @@ class TotalMoneyPage extends StatefulWidget {
     DateTime? effectiveDate,
     int? refundTagId,
     String? refundName,
+    required bool fromHeld,
   })
   onQuickSubtract;
   final Future<void> Function(
@@ -92,6 +94,7 @@ class _QuickAdjustmentDraft {
   final DateTime? effectiveDate;
   final int? refundTagId;
   final String? refundName;
+  final bool held;
 
   const _QuickAdjustmentDraft({
     required this.amount,
@@ -100,6 +103,7 @@ class _QuickAdjustmentDraft {
     this.effectiveDate,
     this.refundTagId,
     this.refundName,
+    this.held = false,
   });
 }
 
@@ -515,6 +519,7 @@ class _TotalMoneyPageState extends State<TotalMoneyPage> {
         effectiveDate: draft.effectiveDate,
         refundTagId: draft.refundTagId,
         refundName: draft.refundName,
+        held: draft.held,
       );
     } else {
       await widget.onQuickSubtract(
@@ -525,6 +530,7 @@ class _TotalMoneyPageState extends State<TotalMoneyPage> {
         effectiveDate: draft.effectiveDate,
         refundTagId: draft.refundTagId,
         refundName: draft.refundName,
+        fromHeld: draft.held,
       );
     }
     if (!context.mounted) return true;
@@ -659,6 +665,7 @@ class _TotalMoneyPageState extends State<TotalMoneyPage> {
               categories: tags,
               usageByTagId: usage,
               history: history,
+              heldAvailable: _hiddenOf(sourceName),
             ),
           ),
         );
@@ -672,6 +679,7 @@ class _TotalMoneyPageState extends State<TotalMoneyPage> {
       effectiveDate: save.effectiveDate,
       refundTagId: save.refundTagId,
       refundName: save.refundName,
+      held: save.held,
     );
   }
 

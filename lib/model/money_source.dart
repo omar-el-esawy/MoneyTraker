@@ -24,6 +24,13 @@ class MoneySource {
   /// Balance that counts as your money.
   double get visibleAmount => amount - hiddenAmount;
 
+  /// Hidden money cannot be larger than the real balance.
+  double get clampedHiddenAmount {
+    if (hiddenAmount < 0) return 0;
+    if (hiddenAmount > amount) return amount < 0 ? 0 : amount;
+    return hiddenAmount;
+  }
+
   MoneySource copyWith({
     int? id,
     String? name,

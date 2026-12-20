@@ -644,12 +644,37 @@ class SmsTemplateSyncService {
     final claimed = await _store.markUndone(id, DateTime.now());
     if (!claimed) return false;
     try {
-      final reverted = await SmsSourceApplier.instance.applySignedDelta(
-        sourceId: application.sourceId,
-        delta: -application.delta,
-        date: application.occurredAt,
-        note: 'Undo SMS Templates • ${application.bankName}',
+      final original = await _moneyStorage.sourceChangeForOperation(
+        'sms-template-v2:${application.smsHash}',
       );
+      if (original != null && original.heldDelta.abs() > 0.0000001) {
+        final sources = await _moneyStorage.getMoneySources();
+        for (final source in sources) {
+          if (source.id != application.sourceId) continue;
+          var nextHidden = source.hiddenAmount - original.heldDelta;
+          if (nextHidden < 0) nextHidden = 0;
+          final nextAmount = source.amount - application.delta;
+          if (nextHidden > nextAmount) {
+            nextHidden = nextAmount < 0 ? 0 : nextAmount;
+          }
+          await _moneyStorage.updateMoneySource(
+            source.copyWith(amount: nextAmount, hiddenAmount: nextHidden),
+          );
+          break;
+        }
+        await _moneyStorage.applyAmountDeltaToHistory(
+          application.occurredAt,
+          -original.ownedDelta,
+        );
+      }
+      final reverted = original != null && original.heldDelta.abs() > 0.0000001
+          ? true
+          : await SmsSourceApplier.instance.applySignedDelta(
+              sourceId: application.sourceId,
+              delta: -application.delta,
+              date: application.occurredAt,
+              note: 'Undo SMS Templates • ${application.bankName}',
+            );
       if (!reverted) {
         await _store.restoreActive(id);
         return false;
