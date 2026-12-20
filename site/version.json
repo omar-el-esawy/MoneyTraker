@@ -1,7 +1,7 @@
 {
-  "version": "2.0.16",
-  "build_number": 17,
+  "version": "2.0.17",
+  "build_number": 18,
   "force_update": false,
-  "download_url": "https://github.com/omar-el-esawy/MoneyTraker/releases/download/v2.0.16/money_traker-v2.0.16.apk",
-  "changelog": "في الإحصائيات، الصافي بيتقارن بالفترة اللي فاتت، وضغطة على تصنيف بتفتح الأيام اللي كوّنته. من الإضافة والخصم ومن الإشعارات تقدر تعمل استرداد لتصنيف في يوم معين. من الإشعار تقدر تفتح قاموس البنك على نفس الرسالة."
+  "download_url": "https://github.com/omar-el-esawy/MoneyTraker/releases/download/v2.0.17/money_traker-v2.0.17.apk",
+  "changelog": "من كارت الفلوس تقدر تخبّي مبلغ مش بتاعك، فيفضل في الحساب ومش داخل في مجموعك. التحويل والتصنيف بيقترحوا من اللي اتعودت عليه. من الإشعار تقدر تغيّر يوم التحويل. في الأهداف تقدر تختار التصنيفات اللي تدخل في الهدف."
 }
