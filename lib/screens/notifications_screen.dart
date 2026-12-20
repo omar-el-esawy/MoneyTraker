@@ -1,10 +1,13 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_slidable/flutter_slidable.dart';
 import 'package:intl/intl.dart' hide TextDirection;
 
 import 'package:money_traker/constants/app_constants.dart';
 import 'package:money_traker/pages/app_update_prompt.dart';
 import 'package:money_traker/pages/inbox/refund_page.dart';
 import 'package:money_traker/pages/sms_templates/sms_template_wizard_page.dart';
+import 'package:money_traker/pages/widgets/recent_day_selector.dart';
+import 'package:money_traker/sms/sms_category_plan.dart';
 import 'package:money_traker/services/app_update.dart';
 import 'package:money_traker/services/app_update_logic.dart';
 import 'package:money_traker/model/tag.dart';
@@ -205,9 +208,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              _arabic
-                  ? 'مفيش قاموس للبنك ده.'
-                  : 'No dictionary for this bank.',
+              _arabic ? 'مفيش قاموس للبنك ده.' : 'No dictionary for this bank.',
             ),
           ),
         );
@@ -313,6 +314,93 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     }
   }
 
+  Future<void> _changeDay(InboxItem item) async {
+    if (_savingId != null) return;
+    final current = item.occurredAt ?? item.createdAt;
+    final picked = await showModalBottomSheet<DateTime>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (context) => _RecordedDaySheet(
+        arabic: _arabic,
+        selectedDate: categoryDay(current),
+        accent: item.debit == true
+            ? AppConstants.errorColor
+            : AppConstants.primaryColor,
+      ),
+    );
+    if (!mounted || picked == null) return;
+    if (sameRecordedDay(picked, current)) return;
+    setState(() => _savingId = item.id);
+    try {
+      await InboxStore.instance.moveRecordedDay(item.id, picked);
+    } catch (e) {
+      debugPrint('Changing recorded day failed: $e');
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            _arabic ? 'متعذر تغيير اليوم.' : 'Could not change that day.',
+          ),
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _savingId = null);
+    }
+  }
+
+  Future<void> _delete(InboxItem item) async {
+    if (_savingId != null) return;
+    final arabic = _arabic;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(arabic ? 'حذف الإشعار' : 'Delete notification'),
+        content: Text(
+          item.kind == InboxKind.update
+              ? (arabic
+                    ? 'إشعار التحديث ده هيتشال من القائمة.'
+                    : 'This update notification will be removed from the list.')
+              : (arabic
+                    ? 'الإشعار ده هيتشال من القائمة. التحويل نفسه هيفضل محفوظ.'
+                    : 'This notification will be removed from the list. The transfer itself stays saved.'),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: Text(arabic ? 'إلغاء' : 'Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            style: TextButton.styleFrom(
+              foregroundColor: AppConstants.errorColor,
+            ),
+            child: Text(arabic ? 'حذف' : 'Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() => _savingId = item.id);
+    try {
+      await InboxStore.instance.deleteItem(item.id);
+    } catch (e) {
+      debugPrint('Deleting notification failed: $e');
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            arabic
+                ? 'متعذر حذف الإشعار.'
+                : 'Could not delete that notification.',
+          ),
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _savingId = null);
+    }
+  }
+
   Future<void> _openUpdate(InboxItem item) async {
     final url = item.downloadUrl;
     final version = item.version;
@@ -368,21 +456,51 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
   }
 
   Widget _card(InboxItem item) {
+    final arabic = _arabic;
     final fresh = _openedUnread.contains(item.id);
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: AppConstants.surfaceColor,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(
-          color: fresh ? AppConstants.primaryLight : AppConstants.dividerColor,
+    return Slidable(
+      key: ValueKey(item.id),
+      endActionPane: ActionPane(
+        motion: const DrawerMotion(),
+        extentRatio: 0.28,
+        children: [
+          SlidableAction(
+            onPressed: (_) => _delete(item),
+            backgroundColor: AppConstants.errorColor,
+            foregroundColor: Colors.white,
+            icon: Icons.delete,
+            label: arabic ? 'حذف' : 'Delete',
+          ),
+        ],
+      ),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: AppConstants.surfaceColor,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(
+            color: fresh
+                ? AppConstants.primaryLight
+                : AppConstants.dividerColor,
+          ),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(14, 12, 8, 12),
+          child: item.kind == InboxKind.update
+              ? _updateBody(item)
+              : _transactionBody(item),
         ),
       ),
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
-        child: item.kind == InboxKind.update
-            ? _updateBody(item)
-            : _transactionBody(item),
-      ),
+    );
+  }
+
+  Widget _deleteButton(InboxItem item) {
+    final arabic = _arabic;
+    return IconButton(
+      tooltip: arabic ? 'حذف الإشعار' : 'Delete notification',
+      visualDensity: VisualDensity.compact,
+      onPressed: _savingId == null ? () => _delete(item) : null,
+      icon: const Icon(Icons.delete_outline, size: 20),
+      color: AppConstants.textSecondary,
     );
   }
 
@@ -412,10 +530,34 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                 style: Theme.of(context).textTheme.titleMedium,
               ),
             ),
-            Text(
-              _when.format(when),
-              style: Theme.of(context).textTheme.bodySmall,
+            Tooltip(
+              message: arabic ? 'تغيير اليوم' : 'Change day',
+              child: TextButton(
+                onPressed: _savingId == null ? () => _changeDay(item) : null,
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      _when.format(when),
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                    const SizedBox(width: 4),
+                    Icon(
+                      Icons.edit_calendar_outlined,
+                      size: 16,
+                      color: AppConstants.textSecondary,
+                    ),
+                  ],
+                ),
+              ),
             ),
+            _deleteButton(item),
           ],
         ),
         const SizedBox(height: 8),
@@ -572,6 +714,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                 style: Theme.of(context).textTheme.titleMedium,
               ),
             ),
+            _deleteButton(item),
           ],
         ),
         if (version.isNotEmpty) ...[
@@ -604,23 +747,93 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
   }
 }
 
+class _RecordedDaySheet extends StatefulWidget {
+  final bool arabic;
+  final DateTime selectedDate;
+  final Color accent;
+
+  const _RecordedDaySheet({
+    required this.arabic,
+    required this.selectedDate,
+    required this.accent,
+  });
+
+  @override
+  State<_RecordedDaySheet> createState() => _RecordedDaySheetState();
+}
+
+class _RecordedDaySheetState extends State<_RecordedDaySheet> {
+  late DateTime _selectedDate;
+
+  @override
+  void initState() {
+    super.initState();
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final first = DateTime(today.year - 3);
+    var selected = categoryDay(widget.selectedDate);
+    if (selected.isAfter(today)) selected = today;
+    if (selected.isBefore(first)) selected = first;
+    _selectedDate = selected;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final arabic = widget.arabic;
+    return Directionality(
+      textDirection: arabic ? TextDirection.rtl : TextDirection.ltr,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              arabic
+                  ? 'سجل التحويل في يوم تاني'
+                  : 'Record this transfer on another day',
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
+            const SizedBox(height: 6),
+            Text(
+              arabic
+                  ? 'الرسالة نفسها تفضل بتاريخ وصولها. المبلغ والتصنيف هيتسجلوا في اليوم اللي تختاره.'
+                  : 'The message keeps the day it arrived. The amount and category move to the day you pick.',
+              style: Theme.of(context).textTheme.bodyMedium,
+            ),
+            const SizedBox(height: 16),
+            RecentDaySelector(
+              selectedDate: _selectedDate,
+              accent: widget.accent,
+              arabic: arabic,
+              onSelected: (day) => setState(() => _selectedDate = day),
+            ),
+            const SizedBox(height: 16),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, _selectedDate),
+              style: FilledButton.styleFrom(
+                backgroundColor: widget.accent,
+                foregroundColor: Colors.white,
+              ),
+              child: Text(arabic ? 'حفظ اليوم' : 'Save day'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _CategoryChoice {
   final SuggestedCategory? category;
   final RefundTarget? refund;
   final bool clear;
 
-  const _CategoryChoice.category(this.category)
-    : refund = null,
-      clear = false;
+  const _CategoryChoice.category(this.category) : refund = null, clear = false;
 
-  const _CategoryChoice.refund(this.refund)
-    : category = null,
-      clear = false;
+  const _CategoryChoice.refund(this.refund) : category = null, clear = false;
 
-  const _CategoryChoice.clear()
-    : category = null,
-      refund = null,
-      clear = true;
+  const _CategoryChoice.clear() : category = null, refund = null, clear = true;
 }
 
 class _CategoryPicker extends StatefulWidget {

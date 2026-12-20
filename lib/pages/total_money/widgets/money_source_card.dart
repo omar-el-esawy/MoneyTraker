@@ -5,6 +5,7 @@ import 'package:money_traker/pages/widgets/obscurable_amount.dart';
 class MoneySourceCard extends StatelessWidget {
   final String sourceName;
   final double amount;
+  final double hiddenAmount;
   final bool showAmount;
   final void Function(String, double) onEdit;
   final VoidCallback onDelete;
@@ -16,6 +17,7 @@ class MoneySourceCard extends StatelessWidget {
     super.key,
     required this.sourceName,
     required this.amount,
+    this.hiddenAmount = 0,
     required this.showAmount,
     required this.onEdit,
     required this.onDelete,
@@ -49,7 +51,8 @@ class MoneySourceCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    const double cardHeight = 60;
+    final hasHeld = hiddenAmount > 0.0000001;
+    final double cardHeight = hasHeld ? 74 : 60;
     final style = Theme.of(context).textTheme.bodyLarge;
 
     return Slidable(
@@ -92,24 +95,39 @@ class MoneySourceCard extends StatelessWidget {
               child: GestureDetector(
                 behavior: HitTestBehavior.opaque,
                 onTap: () => onEdit(sourceName, amount),
-                child: Text.rich(
-                  TextSpan(
-                    style: style,
-                    children: [
-                      TextSpan(text: '$sourceName: '),
-                      WidgetSpan(
-                        alignment: PlaceholderAlignment.baseline,
-                        baseline: TextBaseline.alphabetic,
-                        child: ObscurableAmount(
-                          amount: amount.toStringAsFixed(2),
-                          visible: showAmount,
-                          style: style,
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text.rich(
+                      TextSpan(
+                        style: style,
+                        children: [
+                          TextSpan(text: '$sourceName: '),
+                          WidgetSpan(
+                            alignment: PlaceholderAlignment.baseline,
+                            baseline: TextBaseline.alphabetic,
+                            child: ObscurableAmount(
+                              amount: amount.toStringAsFixed(2),
+                              visible: showAmount,
+                              style: style,
+                            ),
+                          ),
+                        ],
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    if (hasHeld)
+                      ObscurableAmount(
+                        amount: 'Held aside ${hiddenAmount.toStringAsFixed(2)}',
+                        visible: showAmount,
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: const Color(0xFF6B7280),
+                          fontSize: 12,
                         ),
                       ),
-                    ],
-                  ),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+                  ],
                 ),
               ),
             ),

@@ -30,14 +30,7 @@ class GoalProgress {
   double get percent =>
       goal.targetAmount <= 0 ? 0 : (progress / goal.targetAmount);
 
-  int get daysRemaining {
-    final now = DateTime.now();
-    final end = cycle.end;
-    final d = DateTime(end.year, end.month, end.day);
-    final n = DateTime(now.year, now.month, now.day);
-    final diff = d.difference(n).inDays;
-    return diff < 0 ? 0 : diff;
-  }
+  int get daysRemaining => goalDaysRemaining(cycle, DateTime.now());
 
   GoalSpendingPace get spendingPace => computeSpendingPace(
     targetAmount: goal.targetAmount,
@@ -78,6 +71,11 @@ int goalDayNumber(DateTimeRange cycle, DateTime now) {
   return today.difference(start).inDays + 1;
 }
 
+int goalDaysRemaining(DateTimeRange cycle, DateTime now) {
+  final diff = _dateOnly(cycle.end).difference(_dateOnly(now)).inDays;
+  return diff < 0 ? 0 : diff;
+}
+
 String compactGoalAmount(double amount) {
   final cents = (amount.abs() * 100).round();
   final value = cents / 100.0;
@@ -88,6 +86,8 @@ String compactGoalAmount(double amount) {
 class GoalSpendingPace {
   final int cycleDays;
   final int dayNumber;
+  final int daysRemaining;
+  final double targetAmount;
   final double dailyAllowance;
   final double expectedByToday;
   final double spent;
@@ -96,18 +96,36 @@ class GoalSpendingPace {
   const GoalSpendingPace({
     required this.cycleDays,
     required this.dayNumber,
+    required this.daysRemaining,
+    required this.targetAmount,
     required this.dailyAllowance,
     required this.expectedByToday,
     required this.spent,
     required this.overage,
   });
 
+  double get remaining => targetAmount - spent;
+
   bool get isOverLimit => overage >= 0.005;
 
+  bool get isOverBudget => remaining <= -0.005;
+
+  bool get isWarning => isOverBudget || isOverLimit;
+
+  double get dailyLeft {
+    final days = daysRemaining < 1 ? 1 : daysRemaining;
+    final left = remaining < 0 ? 0.0 : remaining;
+    return left / days;
+  }
+
   String statusLabel({bool showAmounts = true}) {
+    if (isOverBudget) {
+      if (!showAmounts) return 'Over budget';
+      return 'Over budget · ${compactGoalAmount(-remaining)} over';
+    }
     if (!isOverLimit) return 'On track';
-    if (!showAmounts) return 'Over limit';
-    return 'Over limit · Save ${compactGoalAmount(overage)} tomorrow';
+    if (!showAmounts) return 'Over pace';
+    return 'Over pace · ${compactGoalAmount(dailyLeft)}/day left';
   }
 }
 
@@ -117,14 +135,17 @@ GoalSpendingPace computeSpendingPace({
   required double spent,
   DateTime? now,
 }) {
+  final at = now ?? DateTime.now();
   final cycleDays = goalCycleDays(cycle);
-  final dayNumber = goalDayNumber(cycle, now ?? DateTime.now());
+  final dayNumber = goalDayNumber(cycle, at);
   final dailyAllowance = targetAmount / cycleDays;
   final expectedByToday = dailyAllowance * dayNumber;
   final rawOverage = spent - expectedByToday;
   return GoalSpendingPace(
     cycleDays: cycleDays,
     dayNumber: dayNumber,
+    daysRemaining: goalDaysRemaining(cycle, at),
+    targetAmount: targetAmount,
     dailyAllowance: dailyAllowance,
     expectedByToday: expectedByToday,
     spent: spent,
@@ -162,7 +183,7 @@ bool spendingStatusIsWarning({
     cycle: cycle,
     spent: progress,
     now: now,
-  ).isOverLimit;
+  ).isWarning;
 }
 
 class GoalDayPoint {
@@ -224,6 +245,92 @@ double insightsStyleExpense({
   return expense > 0 ? expense : 0;
 }
 
+/// One calendar day of spending, before excluded categories are removed.
+class GoalSpendingDayInput {
+  final DateTime date;
+  final double drop;
+  final double taggedExpenses;
+  final double excludedExpenses;
+
+  const GoalSpendingDayInput({
+    required this.date,
+    required this.drop,
+    required this.taggedExpenses,
+    required this.excludedExpenses,
+  });
+}
+
+/// Daily spending for a spending-limit goal.
+///
+/// Each day keeps its included categories and its share of uncategorized
+/// drops. Excluded categories stay off that day, so the chart matches the
+/// goal total instead of the raw balance drop.
+({double expense, List<GoalDayPoint> days}) spendingGoalSeries(
+  List<GoalSpendingDayInput> days,
+) {
+  var balanceDrops = 0.0;
+  var taggedExpenses = 0.0;
+  var excludedExpenses = 0.0;
+  var untaggedSum = 0.0;
+  final untagged = <double>[];
+
+  for (final day in days) {
+    balanceDrops += day.drop;
+    taggedExpenses += day.taggedExpenses;
+    excludedExpenses += day.excludedExpenses;
+    final left = uncategorizedGap(day.drop, day.taggedExpenses);
+    untagged.add(left);
+    untaggedSum += left;
+  }
+
+  final expense = insightsStyleExpense(
+    balanceDrops: balanceDrops,
+    taggedExpenses: taggedExpenses,
+    excludedExpenses: excludedExpenses,
+  );
+  final gap = uncategorizedGap(balanceDrops, taggedExpenses);
+  final scale = untaggedSum > 0 ? gap / untaggedSum : 0.0;
+
+  final points = <GoalDayPoint>[];
+  var cumulative = 0.0;
+  for (var i = 0; i < days.length; i++) {
+    final day = days[i];
+    final included = day.taggedExpenses - day.excludedExpenses;
+    var daily = included + untagged[i] * scale;
+    if (daily < 0) daily = 0;
+    cumulative += daily;
+    points.add(
+      GoalDayPoint(date: day.date, dailyDelta: daily, progress: cumulative),
+    );
+  }
+
+  if (points.isNotEmpty) {
+    final remainder = expense - cumulative;
+    if (remainder.abs() > 0.0000001 && remainder.abs() < 0.01) {
+      final last = points.removeLast();
+      final daily = last.dailyDelta + remainder;
+      points.add(
+        GoalDayPoint(
+          date: last.date,
+          dailyDelta: daily < 0 ? 0 : daily,
+          progress: expense,
+        ),
+      );
+    } else if (remainder.abs() <= 0.0000001) {
+      final last = points.removeLast();
+      points.add(
+        GoalDayPoint(
+          date: last.date,
+          dailyDelta: last.dailyDelta,
+          progress: expense,
+        ),
+      );
+    }
+  }
+
+  return (expense: expense, days: points);
+}
+
 /// Savings goals still use the day's net change. Tagged rows explain part of
 /// [netChange], and anything left over was never given a category.
 GoalDayContribution goalDayContribution({
@@ -262,6 +369,15 @@ class _DayBucket {
   final DateTime date;
   int? id;
   double total = 0;
+}
+
+class _SpendingDayAcc {
+  _SpendingDayAcc(this.date);
+
+  final DateTime date;
+  double drop = 0;
+  double tagged = 0;
+  double excluded = 0;
 }
 
 class GoalEngine {
@@ -447,8 +563,8 @@ class GoalEngine {
         ? (prevRows.first['totalAmount'] as num).toDouble()
         : null;
 
-    final dropsByDay = <DateTime, double>{};
-    var balanceDrops = 0.0;
+    final byDate = <DateTime, _SpendingDayAcc>{};
+    final dateById = <int, DateTime>{};
     final dayIds = <int>[];
     int? openingDayId;
     for (final row in rows) {
@@ -457,53 +573,39 @@ class GoalEngine {
       final parsed = DateTime.parse(row['date'] as String);
       final day = DateTime(parsed.year, parsed.month, parsed.day);
       dayIds.add(id);
+      dateById[id] = day;
       var drop = 0.0;
       if (previous == null) openingDayId = id;
       final delta = previous == null ? 0.0 : current - previous;
       if (delta < 0) drop = delta.abs();
       previous = current;
-      balanceDrops += drop;
-      dropsByDay[day] = (dropsByDay[day] ?? 0) + drop;
+      final acc = byDate.putIfAbsent(day, () => _SpendingDayAcc(day));
+      acc.drop += drop;
     }
 
     final tagsByDay = await _tagsByDay(dayIds);
-    var taggedExpenses = 0.0;
-    var excludedExpenses = 0.0;
     for (final entry in tagsByDay.entries) {
+      final date = dateById[entry.key];
+      if (date == null) continue;
+      final acc = byDate.putIfAbsent(date, () => _SpendingDayAcc(date));
       for (final tag in entry.value) {
         if (tag.income) continue;
         if (entry.key == openingDayId && tag.autoBalanced) continue;
-        taggedExpenses += tag.amount;
-        if (excludedIds.contains(tag.tagId)) excludedExpenses += tag.amount;
+        acc.tagged += tag.amount;
+        if (excludedIds.contains(tag.tagId)) acc.excluded += tag.amount;
       }
     }
 
-    final expense = insightsStyleExpense(
-      balanceDrops: balanceDrops,
-      taggedExpenses: taggedExpenses,
-      excludedExpenses: excludedExpenses,
-    );
-
-    final dates = dropsByDay.keys.toList()..sort();
-    final points = <GoalDayPoint>[];
-    var cumulative = 0.0;
-    for (final date in dates) {
-      final daily = dropsByDay[date] ?? 0;
-      cumulative += daily;
-      points.add(
-        GoalDayPoint(date: date, dailyDelta: daily, progress: cumulative),
-      );
-    }
-    final remainder = expense - cumulative;
-    if (points.isNotEmpty && remainder.abs() > 0.0000001) {
-      final last = points.removeLast();
-      final daily = last.dailyDelta + remainder;
-      points.add(
-        GoalDayPoint(date: last.date, dailyDelta: daily, progress: expense),
-      );
-    }
-
-    return (expense: expense, days: points);
+    final dates = byDate.keys.toList()..sort();
+    return spendingGoalSeries([
+      for (final date in dates)
+        GoalSpendingDayInput(
+          date: date,
+          drop: byDate[date]!.drop,
+          taggedExpenses: byDate[date]!.tagged,
+          excludedExpenses: byDate[date]!.excluded,
+        ),
+    ]);
   }
 
   bool _inCycle(DateTime day, DateTimeRange cycle) {

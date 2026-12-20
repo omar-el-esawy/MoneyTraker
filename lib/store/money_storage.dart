@@ -45,7 +45,7 @@ class MoneyStorage {
 
     return await openDatabase(
       path,
-      version: 9,
+      version: 10,
       onCreate: (db, version) async {
         await db.execute('''
           CREATE TABLE missions (
@@ -61,7 +61,8 @@ class MoneyStorage {
           CREATE TABLE money_sources (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             name TEXT,
-            amount REAL
+            amount REAL,
+            hiddenAmount REAL NOT NULL DEFAULT 0
           )
         ''');
         await db.execute('''
@@ -266,6 +267,20 @@ class MoneyStorage {
             'ON money_source_changes(operationKey) '
             'WHERE operationKey IS NOT NULL',
           );
+        }
+
+        if (oldVersion < 10) {
+          final columns = await db.rawQuery(
+            "PRAGMA table_info('money_sources')",
+          );
+          final hasHiddenAmount = columns.any(
+            (column) => column['name'] == 'hiddenAmount',
+          );
+          if (!hasHiddenAmount) {
+            await db.execute(
+              'ALTER TABLE money_sources ADD COLUMN hiddenAmount REAL NOT NULL DEFAULT 0',
+            );
+          }
         }
       },
     );
@@ -476,6 +491,20 @@ class MoneyStorage {
   Future<MoneySourceDeltaResult?> sourceDeltaForOperation(
     String operationKey,
   ) async {
+    final change = await sourceChangeForOperation(operationKey);
+    if (change == null) return null;
+    return MoneySourceDeltaResult(
+      sourceId: change.sourceId,
+      newlyApplied: false,
+      beforeAmount: change.resultingAmount - change.deltaAmount,
+      afterAmount: change.resultingAmount,
+      delta: change.deltaAmount,
+    );
+  }
+
+  Future<MoneySourceChange?> sourceChangeForOperation(
+    String operationKey,
+  ) async {
     final db = await database;
     final rows = await db.query(
       'money_source_changes',
@@ -484,14 +513,59 @@ class MoneyStorage {
       limit: 1,
     );
     if (rows.isEmpty) return null;
-    final change = MoneySourceChange.fromMap(rows.first);
-    return MoneySourceDeltaResult(
-      sourceId: change.sourceId,
-      newlyApplied: false,
-      beforeAmount: change.resultingAmount - change.deltaAmount,
-      afterAmount: change.resultingAmount,
-      delta: change.deltaAmount,
+    return MoneySourceChange.fromMap(rows.first);
+  }
+
+  /// Finds the source change written when this bank transfer was recorded.
+  Future<MoneySourceChange?> findRecordedSourceChange({
+    String? operationKey,
+    int? sourceId,
+    required double delta,
+    required DateTime createdAt,
+  }) async {
+    if (operationKey != null && operationKey.isNotEmpty) {
+      final keyed = await sourceChangeForOperation(operationKey);
+      if (keyed != null) return keyed;
+    }
+    final db = await database;
+    final rows = await db.query(
+      'money_source_changes',
+      where: sourceId == null ? null : 'sourceId = ?',
+      whereArgs: sourceId == null ? null : [sourceId],
     );
+    MoneySourceChange? fallback;
+    for (final row in rows) {
+      final change = MoneySourceChange.fromMap(row);
+      if ((change.deltaAmount - delta).abs() > 0.0001) continue;
+      if (!_sameRecordedInstant(change.createdAt, createdAt)) continue;
+      final note = change.note ?? '';
+      if (note.startsWith('SMS Templates')) return change;
+      fallback ??= change;
+    }
+    return fallback;
+  }
+
+  Future<void> updateMoneySourceChangeCreatedAt(
+    int id,
+    DateTime createdAt,
+  ) async {
+    final db = await database;
+    await db.update(
+      'money_source_changes',
+      {'createdAt': createdAt.toIso8601String()},
+      where: 'id = ?',
+      whereArgs: [id],
+    );
+  }
+
+  bool _sameRecordedInstant(DateTime a, DateTime b) {
+    return a.year == b.year &&
+        a.month == b.month &&
+        a.day == b.day &&
+        a.hour == b.hour &&
+        a.minute == b.minute &&
+        a.second == b.second &&
+        a.millisecond == b.millisecond;
   }
 
   Future<void> deleteMoneySource(String id) async {
@@ -847,9 +921,7 @@ class MoneyStorage {
     await _reconcileOneDay(
       dayId: dayId,
       delta: delta,
-      rows: [
-        for (final row in rows) Map<String, Object?>.from(row),
-      ],
+      rows: [for (final row in rows) Map<String, Object?>.from(row)],
       incomeOthersId: incomeOthers.id!,
       expenseOthersId: expenseOthers.id!,
     );
@@ -959,6 +1031,40 @@ class MoneyStorage {
       tagIdToAmount: snap,
       autoBalancedTagIds: autoIds,
     );
+  }
+
+  Future<List<MoneySourceChange>> getTransferOutChanges() async {
+    final db = await database;
+    final rows = await db.query(
+      'money_source_changes',
+      where: 'type = ?',
+      whereArgs: [MoneySourceChangeType.transferOut.dbValue],
+      orderBy: 'createdAt DESC, id DESC',
+    );
+    return rows.map(MoneySourceChange.fromMap).toList();
+  }
+
+  Future<List<({int tagId, double amount, DateTime day})>>
+  categoryDaySpendRows() async {
+    final db = await database;
+    final rows = await db.rawQuery('''
+      SELECT e.tagId AS tagId, e.amount AS amount, d.date AS date
+      FROM total_money_day_delta_entries e
+      JOIN total_money_days d ON d.id = e.dayId
+      WHERE IFNULL(e.autoBalanced, 0) = 0
+    ''');
+    final spends = <({int tagId, double amount, DateTime day})>[];
+    for (final row in rows) {
+      final tagId = (row['tagId'] as num?)?.toInt();
+      final parsed = DateTime.tryParse(row['date'] as String? ?? '');
+      if (tagId == null || parsed == null) continue;
+      spends.add((
+        tagId: tagId,
+        amount: (row['amount'] as num?)?.toDouble() ?? 0,
+        day: DateTime(parsed.year, parsed.month, parsed.day),
+      ));
+    }
+    return spends;
   }
 
   Future<Map<int, int>> tagUsageCounts() async {
@@ -1094,7 +1200,7 @@ class MoneyStorage {
   }
 
   // ---------------- Backup ----------------
-  static const int backupSchemaVersion = 5;
+  static const int backupSchemaVersion = 6;
 
   Future<Map<String, dynamic>> exportBackupJson() async {
     final db = await database;

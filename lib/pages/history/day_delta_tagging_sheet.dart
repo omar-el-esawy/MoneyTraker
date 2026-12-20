@@ -5,6 +5,7 @@ import 'package:money_traker/store/money_storage.dart';
 import 'package:money_traker/pages/history/category_allocation_page.dart';
 import 'package:money_traker/pages/widgets/amount_calculator_sheet.dart';
 import 'package:money_traker/pages/widgets/obscurable_amount.dart';
+import 'package:money_traker/services/prediction_history.dart';
 
 class DayDeltaTaggingResult {
   final Map<int, double> tagIdToAmount;
@@ -255,6 +256,7 @@ class _DayDeltaTaggingSheetState extends State<DayDeltaTaggingSheet> {
         .toList();
     final existing = type == TagType.income ? _incomeManual : _expenseManual;
     final usage = await _storage.tagUsageCounts();
+    final history = await loadCategorySpendHistory();
     if (!mounted) return null;
 
     final result = await Navigator.of(context).push<CategoryAllocationResult>(
@@ -264,6 +266,9 @@ class _DayDeltaTaggingSheetState extends State<DayDeltaTaggingSheet> {
           categories: tags,
           usageByTagId: usage,
           existingAmounts: Map<int, double>.from(existing),
+          history: history,
+          at: widget.entryDate,
+          hintAmount: widget.delta.abs(),
           showAmounts: widget.showAmounts,
         ),
       ),

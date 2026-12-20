@@ -9,8 +9,10 @@ import 'package:money_traker/sms/template_engine/sms_template_mobile_store.dart'
 import 'package:money_traker/domain/entities/transaction_entity.dart';
 import 'package:money_traker/model/tag.dart';
 import 'package:money_traker/services/app_update.dart';
+import 'package:money_traker/services/category_prediction.dart';
 import 'package:money_traker/services/category_suggestions.dart';
 import 'package:money_traker/services/inbox_logic.dart';
+import 'package:money_traker/services/prediction_history.dart';
 import 'package:money_traker/services/manual_category_guard.dart';
 import 'package:money_traker/services/sms_category_applier.dart';
 import 'package:money_traker/services/transaction_category_assigner.dart';
@@ -24,6 +26,7 @@ class InboxStore extends ChangeNotifier {
   static const _itemsKey = 'inbox.items';
   static const _seenKey = 'inbox.seen_ids';
   static const _seededKey = 'inbox.seeded';
+  static const _dismissedUpdatesKey = 'inbox.dismissed_update_ids';
 
   final _storage = MoneyStorage();
   final _db = DatabaseHelper.instance;
@@ -32,6 +35,7 @@ class InboxStore extends ChangeNotifier {
   bool _loaded = false;
   bool _seeded = false;
   Set<int> _seen = {};
+  Set<String> _dismissedUpdates = {};
   Future<void> _tail = Future<void>.value();
 
   int get unreadCount => unreadCountOf(items);
@@ -56,6 +60,7 @@ class InboxStore extends ChangeNotifier {
       }
       final tags = await _loadTags();
       final usage = await _popularity();
+      final history = await loadCategorySpendHistory();
       final plan = planBankArrivals(
         seeded: _seeded,
         seenIds: _seen,
@@ -67,6 +72,7 @@ class InboxStore extends ChangeNotifier {
           transaction: transaction,
           tags: tags,
           usageByTagId: usage,
+          history: history,
         ),
         categoryNameFor: (transaction) {
           final id = transaction.categoryTagId;
@@ -92,6 +98,7 @@ class InboxStore extends ChangeNotifier {
                 transaction: transaction,
                 tags: tags,
                 usageByTagId: usage,
+                history: history,
               ).length;
         },
       );
@@ -123,7 +130,31 @@ class InboxStore extends ChangeNotifier {
               changelog: offer.changelog,
               force: offer.force,
             );
-      items = planUpdateOffer(items, offer: card);
+      items = planUpdateOffer(
+        items,
+        offer: card,
+        dismissedIds: _dismissedUpdates,
+      );
+      await _write();
+      notifyListeners();
+    });
+  }
+
+  /// Removes the card from the inbox. A bank transfer stays in History.
+  /// A dismissed update stays hidden until a newer version is offered.
+  Future<void> deleteItem(String itemId) {
+    return _serial(() async {
+      if (!_loaded) {
+        await _read();
+        _loaded = true;
+      }
+      final index = items.indexWhere((item) => item.id == itemId);
+      if (index < 0) return;
+      final item = items[index];
+      items = removeInboxItem(items, itemId);
+      if (item.kind == InboxKind.update) {
+        _dismissedUpdates = {..._dismissedUpdates, item.id};
+      }
       await _write();
       notifyListeners();
     });
@@ -246,6 +277,118 @@ class InboxStore extends ChangeNotifier {
     });
   }
 
+  /// Moves a recorded bank transfer onto [day].
+  /// The source balance stays the same. History, category, and the card date follow.
+  Future<void> moveRecordedDay(String itemId, DateTime day) {
+    return _serial(() async {
+      if (!_loaded) {
+        await _read();
+        _loaded = true;
+      }
+      final index = items.indexWhere((item) => item.id == itemId);
+      if (index < 0) return;
+      final item = items[index];
+      if (item.kind != InboxKind.transaction) return;
+      final transactionId = item.transactionId;
+      if (transactionId == null) return;
+      final transaction = await _db.getTransactionById(transactionId);
+      if (transaction == null) {
+        throw StateError('Transaction is no longer saved');
+      }
+      if (sameRecordedDay(transaction.date, day)) return;
+
+      final recordedAt = recordedAtOnDay(transaction.date, day);
+      final hash = transaction.smsHash?.trim() ?? '';
+      final application = hash.isEmpty
+          ? null
+          : await SmsTemplateMobileStore.instance.getActiveApplicationByHash(
+              hash,
+            );
+      final signed =
+          application?.delta ??
+          (transaction.type == TransactionType.debit
+              ? -transaction.amount.abs()
+              : transaction.amount.abs());
+      final change = await _storage.findRecordedSourceChange(
+        operationKey: hash.isEmpty ? null : 'sms-template-v2:$hash',
+        sourceId: application?.sourceId,
+        delta: signed,
+        createdAt: transaction.date,
+      );
+      final handPicked = await _wasHandPicked(transaction);
+      final refunded =
+          (transaction.categoryAmount ?? 0) < -categoryAmountEpsilon;
+      final cashAlreadyOnRefundDay = refunded && handPicked;
+
+      if (!cashAlreadyOnRefundDay) {
+        await _applyHistoryShifts(
+          moveRecordedCashShifts(
+            delta: change?.deltaAmount ?? signed,
+            from: transaction.date,
+            to: recordedAt,
+          ),
+        );
+      }
+      final changeId = change?.id;
+      if (changeId != null) {
+        await _storage.updateMoneySourceChangeCreatedAt(changeId, recordedAt);
+      }
+      await _db.setTransactionDate(transactionId, recordedAt);
+      final applicationId = application?.id;
+      if (applicationId != null) {
+        await SmsTemplateMobileStore.instance.updateOccurredAt(
+          applicationId,
+          recordedAt,
+        );
+      }
+
+      final moved = transaction.copyWith(date: recordedAt);
+      if (refunded && !handPicked && transaction.categoryTagId != null) {
+        final tags = await _storage.getTags();
+        Tag? tag;
+        for (final candidate in tags) {
+          if (candidate.id == transaction.categoryTagId) tag = candidate;
+        }
+        if (tag != null) {
+          final opening = tag.id == null
+              ? <DateTime, double>{}
+              : await _storage.amountsForTag(tag.id!);
+          final refundedTag = await TransactionCategoryAssigner.instance.refund(
+            transaction: moved,
+            name: tag.name,
+            type: tag.type,
+            opening: opening,
+          );
+          final next = [...items];
+          next[index] = refundedTag == null
+              ? item.copyWith(
+                  occurredAt: recordedAt,
+                  needsCategory: true,
+                  clearChosenName: true,
+                  refunded: false,
+                  categorySkipped: false,
+                )
+              : item.copyWith(occurredAt: recordedAt);
+          items = next;
+          await _write();
+          notifyListeners();
+          return;
+        }
+      } else if (!refunded) {
+        await TransactionCategoryAssigner.instance.moveToDay(
+          transaction: transaction,
+          day: recordedAt,
+        );
+      }
+
+      final next = [...items];
+      next[index] = item.copyWith(occurredAt: recordedAt);
+      items = next;
+      await _write();
+      notifyListeners();
+    });
+  }
+
   Future<void> refundOnDay(String itemId, RefundTarget target) {
     return _serial(() async {
       if (!_loaded) {
@@ -351,9 +494,25 @@ class InboxStore extends ChangeNotifier {
     final type = categoryTypeFor(item);
     if (type == null) return const [];
     final tags = await _storage.getTags(type: type);
+    final usage = await _popularity();
+    final history = await loadCategorySpendHistory();
+    final ranked = suggestLikelyCategories(
+      type: type,
+      tags: tags,
+      usageByTagId: usage,
+      history: history,
+      amount: item.amount,
+      at: item.occurredAt ?? item.createdAt,
+      limit: tags.length,
+      fillFallbacks: false,
+    );
+    final seen = {for (final item in ranked) item.name.trim().toLowerCase()};
     return [
+      ...ranked,
       for (final tag in tags)
-        if (tag.id != null && _choosableCategory(tag.name))
+        if (tag.id != null &&
+            _choosableCategory(tag.name) &&
+            seen.add(tag.name.trim().toLowerCase()))
           SuggestedCategory(
             tagId: tag.id,
             name: tag.name.trim(),
@@ -521,6 +680,11 @@ class InboxStore extends ChangeNotifier {
         .map(int.tryParse)
         .whereType<int>()
         .toSet();
+    _dismissedUpdates = {
+      for (final id
+          in prefs.getStringList(_dismissedUpdatesKey) ?? const <String>[])
+        if (id.isNotEmpty) id,
+    };
     final raw = prefs.getString(_itemsKey);
     if (raw == null || raw.isEmpty) {
       items = const [];
@@ -547,6 +711,8 @@ class InboxStore extends ChangeNotifier {
     await prefs.setBool(_seededKey, _seeded);
     final seen = [for (final id in _seen) '$id']..sort();
     await prefs.setStringList(_seenKey, seen);
+    final dismissed = [..._dismissedUpdates]..sort();
+    await prefs.setStringList(_dismissedUpdatesKey, dismissed);
     await prefs.setString(
       _itemsKey,
       jsonEncode([for (final item in items) item.toJson()]),

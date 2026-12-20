@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 
 import 'package:money_traker/model/tag.dart';
 import 'package:money_traker/pages/widgets/category_picker.dart';
+import 'package:money_traker/services/category_prediction.dart';
+import 'package:money_traker/services/prediction_history.dart';
 import 'package:money_traker/sms/sms_strings.dart';
 import 'package:money_traker/store/money_storage.dart';
 
@@ -46,6 +48,7 @@ class _SmsCategoryPickerPageState extends State<SmsCategoryPickerPage> {
 
   List<Tag> _tags = const [];
   Map<int, int> _usage = const {};
+  List<CategorySpendSample> _history = const [];
   TagType _type = TagType.expense;
   String? _selectedName;
   bool _usingCustom = false;
@@ -90,10 +93,12 @@ class _SmsCategoryPickerPageState extends State<SmsCategoryPickerPage> {
         debugPrint('Category usage unavailable: $error');
       }
     }
+    final history = await loadCategorySpendHistory();
     if (!mounted) return;
     setState(() {
       _tags = tags;
       _usage = usage;
+      _history = history;
       _loading = false;
     });
   }
@@ -186,7 +191,9 @@ class _SmsCategoryPickerPageState extends State<SmsCategoryPickerPage> {
   }
 
   void _ask(String message) {
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(message)));
   }
 
   @override
@@ -244,7 +251,9 @@ class _SmsCategoryPickerPageState extends State<SmsCategoryPickerPage> {
                       padding: const EdgeInsets.all(18),
                       decoration: BoxDecoration(
                         borderRadius: BorderRadius.circular(20),
-                        border: Border.all(color: accent.withValues(alpha: 0.18)),
+                        border: Border.all(
+                          color: accent.withValues(alpha: 0.18),
+                        ),
                       ),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -311,6 +320,8 @@ class _SmsCategoryPickerPageState extends State<SmsCategoryPickerPage> {
                     categories: _ofType,
                     suggestionType: _type,
                     usageByTagId: _usage,
+                    history: _history,
+                    at: DateTime.now(),
                     accent: accent,
                     categoryIcon: _isIncome
                         ? Icons.arrow_downward_rounded

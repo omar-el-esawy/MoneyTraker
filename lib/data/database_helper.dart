@@ -295,6 +295,16 @@ class DatabaseHelper {
     await db.delete('sms_category_rules', where: 'id = ?', whereArgs: [id]);
   }
 
+  Future<void> setTransactionDate(int id, DateTime date) async {
+    final db = await database;
+    await db.update(
+      'transactions',
+      {'date': date.millisecondsSinceEpoch},
+      where: 'id = ?',
+      whereArgs: [id],
+    );
+  }
+
   Future<void> setTransactionCategory(
     int id, {
     int? tagId,

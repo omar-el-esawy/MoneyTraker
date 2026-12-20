@@ -3,6 +3,7 @@ import 'package:money_traker/model/tag.dart';
 import 'package:money_traker/pages/widgets/amount_calculator_sheet.dart';
 import 'package:money_traker/pages/widgets/category_picker.dart';
 import 'package:money_traker/pages/widgets/obscurable_amount.dart';
+import 'package:money_traker/services/category_prediction.dart';
 
 class CategoryAllocationResult {
   final int? tagId;
@@ -22,6 +23,9 @@ class CategoryAllocationPage extends StatefulWidget {
   final List<Tag> categories;
   final Map<int, int> usageByTagId;
   final Map<int, double> existingAmounts;
+  final List<CategorySpendSample> history;
+  final DateTime? at;
+  final double? hintAmount;
   final bool showAmounts;
 
   const CategoryAllocationPage({
@@ -30,6 +34,9 @@ class CategoryAllocationPage extends StatefulWidget {
     required this.categories,
     this.usageByTagId = const {},
     this.existingAmounts = const {},
+    this.history = const [],
+    this.at,
+    this.hintAmount,
     required this.showAmounts,
   });
 
@@ -273,6 +280,9 @@ class _CategoryAllocationPageState extends State<CategoryAllocationPage> {
             categories: widget.categories,
             suggestionType: widget.type,
             usageByTagId: widget.usageByTagId,
+            history: widget.history,
+            amount: _amount ?? widget.hintAmount,
+            at: widget.at,
             accent: accent,
             categoryIcon: _isIncome
                 ? Icons.arrow_downward_rounded

@@ -186,6 +186,42 @@ void main() {
     expect(debit.map((shift) => shift.delta).toList(), [20.0, -20.0]);
   });
 
+  test('moving a recorded transfer takes its cash off the old day', () {
+    final from = DateTime(2026, 12, 20, 18, 10);
+    final to = DateTime(2026, 12, 18);
+
+    expect(recordedAtOnDay(from, to), DateTime(2026, 12, 18, 18, 10));
+    expect(sameRecordedDay(from, DateTime(2026, 12, 20)), isTrue);
+
+    final debit = moveRecordedCashShifts(delta: -80, from: from, to: to);
+    expect(debit.map((shift) => (shift.day, shift.delta)).toList(), [
+      (DateTime(2026, 12, 20), 80.0),
+      (DateTime(2026, 12, 18), -80.0),
+    ]);
+
+    final sameDay = moveRecordedCashShifts(
+      delta: -80,
+      from: from,
+      to: DateTime(2026, 12, 20),
+    );
+    expect(sameDay, isEmpty);
+  });
+
+  test('changing the recorded day updates the notification date', () {
+    final item = InboxItem(
+      id: 'tx-9',
+      kind: InboxKind.transaction,
+      createdAt: now,
+      read: true,
+      occurredAt: DateTime(2026, 12, 20, 9),
+      transactionId: 9,
+    );
+
+    final moved = item.copyWith(occurredAt: DateTime(2026, 12, 18, 9));
+    expect(moved.occurredAt, DateTime(2026, 12, 18, 9));
+    expect(moved.transactionId, 9);
+  });
+
   test('only a hand-picked refund puts its cash back on the transfer day', () {
     final spentOn = DateTime(2026, 11, 1);
     final messageDay = DateTime(2026, 11, 3);
@@ -249,10 +285,7 @@ void main() {
       ),
       'اترجعت من Uber',
     );
-    expect(
-      InboxItem.fromJson(notice.toJson()).refunded,
-      isTrue,
-    );
+    expect(InboxItem.fromJson(notice.toJson()).refunded, isTrue);
   });
 
   test(
@@ -287,6 +320,67 @@ void main() {
       expect(current.map((item) => item.id), [transfer.id]);
     },
   );
+
+  test('deleting a notification drops that card and keeps the rest', () {
+    final first = InboxItem(
+      id: 'tx-1',
+      kind: InboxKind.transaction,
+      createdAt: now,
+      read: true,
+    );
+    final second = InboxItem(
+      id: 'tx-2',
+      kind: InboxKind.transaction,
+      createdAt: now,
+      read: true,
+    );
+
+    expect(removeInboxItem([first, second], 'tx-1').map((item) => item.id), [
+      'tx-2',
+    ]);
+    expect(removeInboxItem([first, second], 'missing'), hasLength(2));
+  });
+
+  test('a dismissed update stays gone until a newer version is offered', () {
+    final offer = InboxItem(
+      id: updateInboxId('2.1.0', 3),
+      kind: InboxKind.update,
+      createdAt: now,
+      read: true,
+      version: '2.1.0',
+      buildNumber: 3,
+      downloadUrl: 'https://example.com/app.apk',
+    );
+    final newer = InboxItem(
+      id: updateInboxId('2.2.0', 4),
+      kind: InboxKind.update,
+      createdAt: now,
+      read: false,
+      version: '2.2.0',
+      buildNumber: 4,
+      downloadUrl: 'https://example.com/app.apk',
+    );
+    final transfer = InboxItem(
+      id: 'tx-1',
+      kind: InboxKind.transaction,
+      createdAt: now,
+      read: true,
+    );
+
+    final dismissed = planUpdateOffer(
+      [transfer],
+      offer: offer,
+      dismissedIds: {offer.id},
+    );
+    expect(dismissed.map((item) => item.id), [transfer.id]);
+
+    final next = planUpdateOffer(
+      dismissed,
+      offer: newer,
+      dismissedIds: {offer.id},
+    );
+    expect(next.map((item) => item.id), [newer.id, transfer.id]);
+  });
 
   test('opening the inbox marks every card read', () {
     final items = [

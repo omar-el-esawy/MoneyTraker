@@ -933,7 +933,12 @@ class _InsightsPageState extends State<InsightsPage> {
         borderRadius: BorderRadius.circular(22),
         onTap: () async {
           await Navigator.of(context).push(
-            MaterialPageRoute(builder: (_) => GoalDetailPageView(goal: p.goal)),
+            MaterialPageRoute(
+              builder: (_) => GoalDetailPageView(
+                goal: p.goal,
+                showAmounts: widget.showAmounts,
+              ),
+            ),
           );
           await _loadMainGoal();
         },

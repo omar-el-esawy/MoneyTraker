@@ -399,10 +399,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final index = _sources.indexWhere((e) => e.id == id);
     if (index != -1) {
       final oldSource = _sources[index];
-      final updatedSource = MoneySource(
-        id: id,
+      final updatedSource = oldSource.copyWith(
         name: newName,
         amount: newAmount,
+        hiddenAmount: oldSource.hiddenAmount > newAmount
+            ? newAmount
+            : oldSource.hiddenAmount,
       );
       setState(() {
         _sources[index] = updatedSource;
@@ -438,6 +440,28 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   double _getTotalMoney() {
     return _sources.fold(0.0, (sum, e) => sum + e.amount);
+  }
+
+  double _heldAsideTotal() {
+    return _sources.fold(0.0, (sum, source) => sum + source.hiddenAmount);
+  }
+
+  Future<void> _setHiddenAmount(String name, double hidden) async {
+    final index = _sources.indexWhere((source) => source.name == name);
+    if (index == -1) return;
+    final source = _sources[index];
+    if (source.id == null) return;
+
+    var next = hidden;
+    if (next < 0) next = 0;
+    if (next > source.amount) next = source.amount;
+    if ((next - source.hiddenAmount).abs() < 0.0000001) return;
+
+    final updated = source.copyWith(hiddenAmount: next);
+    setState(() {
+      _sources[index] = updated;
+    });
+    await _storage.updateMoneySource(updated);
   }
 
   Future<int?> _addOrUpdateTodayHistory() async {
@@ -738,6 +762,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         showAmounts: _showAmounts,
         onShowAmountsChanged: _setShowAmounts,
         moneySources: {for (var s in _sources) s.name: s.amount},
+        hiddenAmounts: {for (var s in _sources) s.name: s.hiddenAmount},
+        onSetHiddenAmount: _setHiddenAmount,
         sourceIds: {
           for (var s in _sources.where((s) => s.id != null)) s.name: s.id!,
         },
@@ -815,6 +841,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       ),
       HistoryPage(
         historyDays: _historyDays,
+        heldAmount: _heldAsideTotal(),
         showAmounts: _showAmounts,
         headerAction: _notificationBell(),
       ),

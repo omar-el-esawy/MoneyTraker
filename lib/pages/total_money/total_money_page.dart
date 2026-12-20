@@ -14,12 +14,16 @@ import 'package:money_traker/pages/widgets/amount_calculator_sheet.dart';
 import 'package:money_traker/pages/total_money/quick_adjustment_details_page.dart';
 import 'package:money_traker/pages/total_money/transfer_details_page.dart';
 import 'package:money_traker/pages/total_money/source_history_page.dart';
+import 'package:money_traker/services/prediction_history.dart';
 import 'package:money_traker/tour/app_tour.dart';
 
 class TotalMoneyPage extends StatefulWidget {
   final bool showAmounts;
   final ValueChanged<bool> onShowAmountsChanged;
   final Map<String, double> moneySources;
+  final Map<String, double> hiddenAmounts;
+  final Future<void> Function(String name, double hiddenAmount)
+  onSetHiddenAmount;
   final Map<String, int> sourceIds;
   final Future<void> Function(String, double) onAddSource;
   final Future<void> Function(String, String, double, {DateTime? effectiveDate})
@@ -32,6 +36,8 @@ class TotalMoneyPage extends StatefulWidget {
     String? categoryName,
     double? categoryAmount,
     DateTime? effectiveDate,
+    int? refundTagId,
+    String? refundName,
   })
   onQuickAdd;
   final Future<void> Function(
@@ -40,6 +46,8 @@ class TotalMoneyPage extends StatefulWidget {
     String? categoryName,
     double? categoryAmount,
     DateTime? effectiveDate,
+    int? refundTagId,
+    String? refundName,
   })
   onQuickSubtract;
   final Future<void> Function(
@@ -59,6 +67,8 @@ class TotalMoneyPage extends StatefulWidget {
     required this.showAmounts,
     required this.onShowAmountsChanged,
     required this.moneySources,
+    this.hiddenAmounts = const {},
+    required this.onSetHiddenAmount,
     required this.sourceIds,
     required this.onAddSource,
     required this.onEditSource,
@@ -80,12 +90,16 @@ class _QuickAdjustmentDraft {
   final String? categoryName;
   final double? categoryAmount;
   final DateTime? effectiveDate;
+  final int? refundTagId;
+  final String? refundName;
 
   const _QuickAdjustmentDraft({
     required this.amount,
     this.categoryName,
     this.categoryAmount,
     this.effectiveDate,
+    this.refundTagId,
+    this.refundName,
   });
 }
 
@@ -225,9 +239,11 @@ class _TotalMoneyPageState extends State<TotalMoneyPage> {
   }
 
   Future<void> _openGoals() async {
-    await Navigator.of(
-      context,
-    ).push(MaterialPageRoute(builder: (_) => const GoalsPage()));
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => GoalsPage(showAmounts: widget.showAmounts),
+      ),
+    );
     // Refresh in case user edited goals.
     await _loadGoals();
   }
@@ -327,7 +343,10 @@ class _TotalMoneyPageState extends State<TotalMoneyPage> {
                       onTap: () async {
                         await Navigator.of(context).push(
                           MaterialPageRoute(
-                            builder: (_) => GoalDetailPageView(goal: p.goal),
+                            builder: (_) => GoalDetailPageView(
+                              goal: p.goal,
+                              showAmounts: widget.showAmounts,
+                            ),
                           ),
                         );
                         await _loadGoals();
@@ -494,6 +513,8 @@ class _TotalMoneyPageState extends State<TotalMoneyPage> {
         categoryName: draft.categoryName,
         categoryAmount: draft.categoryAmount,
         effectiveDate: draft.effectiveDate,
+        refundTagId: draft.refundTagId,
+        refundName: draft.refundName,
       );
     } else {
       await widget.onQuickSubtract(
@@ -502,6 +523,8 @@ class _TotalMoneyPageState extends State<TotalMoneyPage> {
         categoryName: draft.categoryName,
         categoryAmount: draft.categoryAmount,
         effectiveDate: draft.effectiveDate,
+        refundTagId: draft.refundTagId,
+        refundName: draft.refundName,
       );
     }
     if (!context.mounted) return true;
@@ -623,6 +646,7 @@ class _TotalMoneyPageState extends State<TotalMoneyPage> {
     final type = isAdd ? TagType.income : TagType.expense;
     final tags = await _storage.getTags(type: type);
     final usage = await _storage.tagUsageCounts();
+    final history = await loadCategorySpendHistory();
     if (!context.mounted) return null;
 
     final details = await Navigator.of(context)
@@ -634,22 +658,20 @@ class _TotalMoneyPageState extends State<TotalMoneyPage> {
               amount: amount,
               categories: tags,
               usageByTagId: usage,
+              history: history,
             ),
           ),
         );
     if (details == null) return null;
 
-    final now = DateTime.now();
-    final isToday =
-        details.selectedDate.year == now.year &&
-        details.selectedDate.month == now.month &&
-        details.selectedDate.day == now.day;
-
+    final save = quickAdjustmentSave(amount: amount, details: details);
     return _QuickAdjustmentDraft(
       amount: amount,
-      categoryName: details.categoryName,
-      categoryAmount: details.categoryName == null ? null : amount,
-      effectiveDate: isToday ? null : details.selectedDate,
+      categoryName: save.categoryName,
+      categoryAmount: save.categoryAmount,
+      effectiveDate: save.effectiveDate,
+      refundTagId: save.refundTagId,
+      refundName: save.refundName,
     );
   }
 
@@ -657,6 +679,7 @@ class _TotalMoneyPageState extends State<TotalMoneyPage> {
     BuildContext context, {
     required String sourceName,
     required double currentAmount,
+    double hiddenAmount = 0,
   }) async {
     await showModalBottomSheet<void>(
       context: context,
@@ -682,12 +705,25 @@ class _TotalMoneyPageState extends State<TotalMoneyPage> {
                   ),
                   const SizedBox(height: 4),
                   ObscurableAmount(
-                    amount: 'Current: ${currentAmount.toStringAsFixed(2)}',
+                    amount: hiddenAmount > 0.0000001
+                        ? 'Yours: ${(currentAmount - hiddenAmount).toStringAsFixed(2)}'
+                        : 'Current: ${currentAmount.toStringAsFixed(2)}',
                     visible: widget.showAmounts,
                     style: Theme.of(sheetCtx).textTheme.bodySmall?.copyWith(
                       color: Theme.of(sheetCtx).colorScheme.onSurfaceVariant,
                     ),
                   ),
+                  if (hiddenAmount > 0.0000001) ...[
+                    const SizedBox(height: 2),
+                    ObscurableAmount(
+                      amount:
+                          'Account balance: ${currentAmount.toStringAsFixed(2)}',
+                      visible: widget.showAmounts,
+                      style: Theme.of(sheetCtx).textTheme.bodySmall?.copyWith(
+                        color: Theme.of(sheetCtx).colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 12),
                   ListTile(
                     leading: const Icon(Icons.add_circle_outline),
@@ -755,10 +791,36 @@ class _TotalMoneyPageState extends State<TotalMoneyPage> {
                       await _openSourceHistory(sheetCtx, sourceName);
                     },
                   ),
+                  ListTile(
+                    leading: const Icon(Icons.visibility_off_outlined),
+                    title: const Text('Held aside'),
+                    subtitle: hiddenAmount > 0.0000001
+                        ? ObscurableAmount(
+                            amount:
+                                'Hidden from your money: ${hiddenAmount.toStringAsFixed(2)}',
+                            visible: widget.showAmounts,
+                            style: Theme.of(sheetCtx).textTheme.bodySmall,
+                          )
+                        : const Text(
+                            'Keep someone else\'s money out of your total',
+                          ),
+                    onTap: () async {
+                      final saved = await _editHeldAside(
+                        sheetCtx,
+                        sourceName: sourceName,
+                        realAmount: currentAmount,
+                      );
+                      if (!saved || !sheetCtx.mounted) return;
+                      Navigator.of(sheetCtx).pop();
+                    },
+                  ),
                   const Divider(height: 20),
                   ListTile(
                     leading: const Icon(Icons.edit),
                     title: const Text('Edit name/amount'),
+                    subtitle: hiddenAmount > 0.0000001
+                        ? const Text('Edits the full account balance')
+                        : null,
                     onTap: () async {
                       await _showEditSourceDialog(
                         sheetCtx,
@@ -840,6 +902,9 @@ class _TotalMoneyPageState extends State<TotalMoneyPage> {
     );
     if (amount == null || !context.mounted) return false;
 
+    final history = await loadTransferHistory();
+    if (!context.mounted) return false;
+
     final details = await Navigator.of(context).push<TransferDetailsResult>(
       MaterialPageRoute(
         builder: (_) => TransferDetailsPage(
@@ -848,6 +913,7 @@ class _TotalMoneyPageState extends State<TotalMoneyPage> {
           targets: {
             for (final name in targets) name: widget.moneySources[name] ?? 0,
           },
+          history: history,
           showAmounts: widget.showAmounts,
         ),
       ),
@@ -882,9 +948,41 @@ class _TotalMoneyPageState extends State<TotalMoneyPage> {
     }
   }
 
+  double _hiddenOf(String name) => widget.hiddenAmounts[name] ?? 0;
+
+  double _visibleOf(String name) =>
+      (widget.moneySources[name] ?? 0) - _hiddenOf(name);
+
+  Future<bool> _editHeldAside(
+    BuildContext context, {
+    required String sourceName,
+    required double realAmount,
+  }) async {
+    final hidden = await showAmountCalculatorSheet(
+      context,
+      title: 'Held aside',
+      initialValue: _hiddenOf(sourceName) > realAmount
+          ? realAmount
+          : _hiddenOf(sourceName),
+      maxAmount: realAmount,
+      allowZero: true,
+      announceMax: widget.showAmounts,
+    );
+    if (hidden == null) return false;
+    await widget.onSetHiddenAmount(sourceName, hidden);
+    return true;
+  }
+
   @override
   Widget build(BuildContext context) {
-    final total = widget.moneySources.values.fold<double>(0, (a, b) => a + b);
+    final total = widget.moneySources.keys.fold<double>(
+      0,
+      (sum, name) => sum + _visibleOf(name),
+    );
+    final held = widget.hiddenAmounts.values.fold<double>(
+      0,
+      (sum, amount) => sum + amount,
+    );
     final tour = AppTourScope.maybeOf(context);
 
     return Stack(
@@ -971,6 +1069,16 @@ class _TotalMoneyPageState extends State<TotalMoneyPage> {
                           );
                         },
                       ),
+                      if (held > 0.0000001) ...[
+                        const SizedBox(height: 4),
+                        ObscurableAmount(
+                          amount:
+                              'Excludes ${held.toStringAsFixed(2)} held aside',
+                          visible: widget.showAmounts,
+                          style: Theme.of(context).textTheme.bodySmall
+                              ?.copyWith(color: const Color(0xFF6B7280)),
+                        ),
+                      ],
                     ],
                   ),
                 ),
@@ -986,17 +1094,20 @@ class _TotalMoneyPageState extends State<TotalMoneyPage> {
                     indexed,
                   ) {
                     final entry = indexed.value;
+                    final hidden = _hiddenOf(entry.key);
                     return MoneySourceCard(
                       key: indexed.key == 0
                           ? tour?.firstSource
                           : ValueKey(entry.key),
                       sourceName: entry.key,
-                      amount: entry.value,
+                      amount: _visibleOf(entry.key),
+                      hiddenAmount: hidden,
                       showAmount: widget.showAmounts,
                       onEdit: (newName, newAmount) => _showQuickActionsSheet(
                         context,
                         sourceName: entry.key,
                         currentAmount: entry.value,
+                        hiddenAmount: hidden,
                       ),
                       onDelete: () =>
                           _showDeleteConfirmationDialog(context, entry.key),

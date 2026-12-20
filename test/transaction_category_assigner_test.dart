@@ -125,85 +125,91 @@ void main() {
     expect(writes, 0);
   });
 
-  test('clearing a category removes its allocation and writes nothing', () async {
-    final ledger = <int, double>{1: 150};
-    var wrote = false;
-    final assigner = TransactionCategoryAssigner.testing(
-      ensureTag: ({required name, required type}) async =>
-          Tag(id: 1, name: name, type: type),
-      adjustCategorizedAmount:
-          ({required date, required tagId, required delta}) async {
-            ledger[tagId] = (ledger[tagId] ?? 0) + delta;
-          },
-      setTransactionCategory: (id, {tagId, amount, allocations}) async {
-        wrote = true;
-        expect(tagId, isNull);
-        expect(amount, isNull);
-        expect(allocations, isNull);
-      },
-      remember: (id) async => expect(id, 7),
-    );
+  test(
+    'clearing a category removes its allocation and writes nothing',
+    () async {
+      final ledger = <int, double>{1: 150};
+      var wrote = false;
+      final assigner = TransactionCategoryAssigner.testing(
+        ensureTag: ({required name, required type}) async =>
+            Tag(id: 1, name: name, type: type),
+        adjustCategorizedAmount:
+            ({required date, required tagId, required delta}) async {
+              ledger[tagId] = (ledger[tagId] ?? 0) + delta;
+            },
+        setTransactionCategory: (id, {tagId, amount, allocations}) async {
+          wrote = true;
+          expect(tagId, isNull);
+          expect(amount, isNull);
+          expect(allocations, isNull);
+        },
+        remember: (id) async => expect(id, 7),
+      );
 
-    await assigner.clear(
-      TransactionEntity(
-        id: 7,
-        bank: 'CIB',
-        amount: 150,
-        type: TransactionType.debit,
-        date: day,
-        rawSms: 'Purchase for 150',
-        categoryTagId: 1,
-        categoryAmount: 150,
-        categoryAllocations: encodeCategoryAllocations([
-          SmsCategorySlice(day: day, delta: 150),
-        ]),
-      ),
-    );
+      await assigner.clear(
+        TransactionEntity(
+          id: 7,
+          bank: 'CIB',
+          amount: 150,
+          type: TransactionType.debit,
+          date: day,
+          rawSms: 'Purchase for 150',
+          categoryTagId: 1,
+          categoryAmount: 150,
+          categoryAllocations: encodeCategoryAllocations([
+            SmsCategorySlice(day: day, delta: 150),
+          ]),
+        ),
+      );
 
-    expect(ledger[1], 0);
-    expect(wrote, isTrue);
-  });
+      expect(ledger[1], 0);
+      expect(wrote, isTrue);
+    },
+  );
 
-  test('a refund removes the amount from the category that was already spent', () async {
-    final day = DateTime(2026, 11, 2);
-    final earlier = DateTime(2026, 11, 1);
-    final ledger = <DateTime, double>{earlier: 100};
-    double? saved;
-    final assigner = TransactionCategoryAssigner.testing(
-      ensureTag: ({required name, required type}) async =>
-          Tag(id: 7, name: name, type: type),
-      adjustCategorizedAmount:
-          ({required date, required tagId, required delta}) async {
-            final dayKey = DateTime(date.year, date.month, date.day);
-            ledger[dayKey] = (ledger[dayKey] ?? 0) + delta;
-          },
-      setTransactionCategory: (id, {tagId, amount, allocations}) async {
-        saved = amount;
-        expect(tagId, 7);
-        expect(id, 4);
-      },
-      remember: (id) async => fail('a refund is not a hand-picked category'),
-    );
+  test(
+    'a refund removes the amount from the category that was already spent',
+    () async {
+      final day = DateTime(2026, 11, 2);
+      final earlier = DateTime(2026, 11, 1);
+      final ledger = <DateTime, double>{earlier: 100};
+      double? saved;
+      final assigner = TransactionCategoryAssigner.testing(
+        ensureTag: ({required name, required type}) async =>
+            Tag(id: 7, name: name, type: type),
+        adjustCategorizedAmount:
+            ({required date, required tagId, required delta}) async {
+              final dayKey = DateTime(date.year, date.month, date.day);
+              ledger[dayKey] = (ledger[dayKey] ?? 0) + delta;
+            },
+        setTransactionCategory: (id, {tagId, amount, allocations}) async {
+          saved = amount;
+          expect(tagId, 7);
+          expect(id, 4);
+        },
+        remember: (id) async => fail('a refund is not a hand-picked category'),
+      );
 
-    final tag = await assigner.refund(
-      transaction: TransactionEntity(
-        id: 4,
-        bank: 'CIB',
-        amount: 50,
-        type: TransactionType.credit,
-        date: DateTime(2026, 11, 2, 9),
-        rawSms: 'Credited 50 from UBER',
-      ),
-      name: 'Uber',
-      type: TagType.expense,
-      opening: {earlier: 100},
-    );
+      final tag = await assigner.refund(
+        transaction: TransactionEntity(
+          id: 4,
+          bank: 'CIB',
+          amount: 50,
+          type: TransactionType.credit,
+          date: DateTime(2026, 11, 2, 9),
+          rawSms: 'Credited 50 from UBER',
+        ),
+        name: 'Uber',
+        type: TagType.expense,
+        opening: {earlier: 100},
+      );
 
-    expect(tag?.name, 'Uber');
-    expect(saved, -50);
-    expect(ledger[earlier], 50);
-    expect(ledger[day], isNull);
-  });
+      expect(tag?.name, 'Uber');
+      expect(saved, -50);
+      expect(ledger[earlier], 50);
+      expect(ledger[day], isNull);
+    },
+  );
 
   test('a refund does nothing when that category has no balance', () async {
     var writes = 0;
@@ -358,5 +364,50 @@ void main() {
     expect(saved, -50);
     expect(ledger[day], 30);
     expect(remembered, isTrue);
+  });
+
+  test('moving a recorded day moves a normal category with it', () async {
+    final oldDay = DateTime(2026, 12, 20);
+    final newDay = DateTime(2026, 12, 18);
+    final ledger = <DateTime, double>{oldDay: 150};
+    String? savedAllocations;
+    var remembered = false;
+    final assigner = TransactionCategoryAssigner.testing(
+      ensureTag: ({required name, required type}) async =>
+          Tag(id: 3, name: name, type: type),
+      adjustCategorizedAmount:
+          ({required date, required tagId, required delta}) async {
+            final key = DateTime(date.year, date.month, date.day);
+            ledger[key] = (ledger[key] ?? 0) + delta;
+          },
+      setTransactionCategory: (id, {tagId, amount, allocations}) async {
+        savedAllocations = allocations;
+        expect(tagId, 3);
+        expect(amount, 150);
+      },
+      remember: (id) async => remembered = true,
+    );
+
+    await assigner.moveToDay(
+      transaction: TransactionEntity(
+        id: 11,
+        bank: 'CIB',
+        amount: 150,
+        type: TransactionType.debit,
+        date: DateTime(2026, 12, 20, 18, 10),
+        rawSms: 'Purchase for 150',
+        categoryTagId: 3,
+        categoryAmount: 150,
+        categoryAllocations: encodeCategoryAllocations([
+          SmsCategorySlice(day: oldDay, delta: 150),
+        ]),
+      ),
+      day: newDay,
+    );
+
+    expect(ledger[oldDay], 0);
+    expect(ledger[newDay], 150);
+    expect(savedAllocations, contains('${newDay.millisecondsSinceEpoch}'));
+    expect(remembered, isFalse);
   });
 }

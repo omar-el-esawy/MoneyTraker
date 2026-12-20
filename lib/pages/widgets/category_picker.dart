@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:money_traker/model/tag.dart';
+import 'package:money_traker/services/category_prediction.dart';
 import 'package:money_traker/services/category_suggestions.dart';
 
 /// Searchable category list with tappable names that fill the choice.
@@ -7,6 +8,9 @@ class CategoryPicker extends StatefulWidget {
   final List<Tag> categories;
   final TagType suggestionType;
   final Map<int, int> usageByTagId;
+  final List<CategorySpendSample> history;
+  final double? amount;
+  final DateTime? at;
   final Color accent;
   final IconData categoryIcon;
   final bool allowNone;
@@ -22,6 +26,9 @@ class CategoryPicker extends StatefulWidget {
     required this.categories,
     required this.suggestionType,
     this.usageByTagId = const {},
+    this.history = const [],
+    this.amount,
+    this.at,
     required this.accent,
     required this.categoryIcon,
     this.allowNone = true,
@@ -108,10 +115,13 @@ class _CategoryPickerState extends State<CategoryPicker> {
         .where((tag) => query.isEmpty || tag.name.toLowerCase().contains(query))
         .toList();
     final suggestions =
-        suggestFamousCategories(
+        suggestLikelyCategories(
           type: widget.suggestionType,
           tags: saved,
           usageByTagId: widget.usageByTagId,
+          history: widget.history,
+          amount: widget.amount,
+          at: widget.at,
         ).where((item) {
           if (query.isEmpty) return true;
           return item.name.toLowerCase().contains(query);

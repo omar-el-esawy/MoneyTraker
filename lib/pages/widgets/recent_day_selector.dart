@@ -6,12 +6,14 @@ class RecentDaySelector extends StatefulWidget {
   final DateTime selectedDate;
   final Color accent;
   final ValueChanged<DateTime> onSelected;
+  final bool arabic;
 
   const RecentDaySelector({
     super.key,
     required this.selectedDate,
     required this.accent,
     required this.onSelected,
+    this.arabic = false,
   });
 
   @override
@@ -56,11 +58,12 @@ class _RecentDaySelectorState extends State<RecentDaySelector> {
       a.year == b.year && a.month == b.month && a.day == b.day;
 
   String _dateLabel(DateTime date) {
+    final formatted = DateFormat('MMM d').format(date);
     if (_isSameDay(date, _today)) {
-      return 'Today, ${DateFormat('MMM d').format(date)}';
+      return widget.arabic ? 'النهارده، $formatted' : 'Today, $formatted';
     }
     if (_isSameDay(date, _today.subtract(const Duration(days: 1)))) {
-      return 'Yesterday, ${DateFormat('MMM d').format(date)}';
+      return widget.arabic ? 'امبارح، $formatted' : 'Yesterday, $formatted';
     }
     return DateFormat('EEEE, MMM d').format(date);
   }
@@ -113,7 +116,7 @@ class _RecentDaySelectorState extends State<RecentDaySelector> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    'When?',
+                    widget.arabic ? 'اليوم' : 'When?',
                     style: theme.textTheme.titleMedium?.copyWith(
                       fontWeight: FontWeight.w800,
                     ),
@@ -129,7 +132,9 @@ class _RecentDaySelectorState extends State<RecentDaySelector> {
               ),
             ),
             IconButton.filledTonal(
-              tooltip: 'Choose from calendar',
+              tooltip: widget.arabic
+                  ? 'اختار من التقويم'
+                  : 'Choose from calendar',
               onPressed: _pickDate,
               icon: const Icon(Icons.calendar_month_outlined),
             ),
@@ -171,7 +176,7 @@ class _RecentDaySelectorState extends State<RecentDaySelector> {
                       children: [
                         Text(
                           isToday
-                              ? 'TODAY'
+                              ? (widget.arabic ? 'اليوم' : 'TODAY')
                               : DateFormat('EEE').format(day).toUpperCase(),
                           style: theme.textTheme.labelSmall?.copyWith(
                             color: selected

@@ -14,12 +14,17 @@ import 'package:money_traker/tour/app_tour.dart';
 
 class HistoryPage extends StatefulWidget {
   final List<TotalMoneyDay> historyDays;
+
+  /// Money held for someone else. Taken off displayed balances only,
+  /// so day-to-day changes stay the same.
+  final double heldAmount;
   final bool showAmounts;
   final Widget? headerAction;
 
   const HistoryPage({
     super.key,
     required this.historyDays,
+    this.heldAmount = 0,
     this.showAmounts = true,
     this.headerAction,
   });
@@ -69,6 +74,8 @@ class _HistoryPageState extends State<HistoryPage> {
     if (!mounted) return;
     setState(() => _deltaSummariesByDayId = summaries);
   }
+
+  double _ownedTotal(double total) => total - widget.heldAmount;
 
   /// Later days show today minus yesterday.
   /// The first day shows only the categories the user saved. No categories is 0.
@@ -241,8 +248,8 @@ class _HistoryPageState extends State<HistoryPage> {
                   ),
                   const SizedBox(height: 12),
                   CompareDeltaChart(
-                    fromValue: from.totalAmount,
-                    toValue: to.totalAmount,
+                    fromValue: _ownedTotal(from.totalAmount),
+                    toValue: _ownedTotal(to.totalAmount),
                     showAmounts: widget.showAmounts,
                   ),
                   const SizedBox(height: 12),
@@ -261,14 +268,14 @@ class _HistoryPageState extends State<HistoryPage> {
                             children: [
                               ObscurableAmount(
                                 amount:
-                                    'From: ${from.totalAmount.toStringAsFixed(2)}',
+                                    'From: ${_ownedTotal(from.totalAmount).toStringAsFixed(2)}',
                                 visible: widget.showAmounts,
                                 style: Theme.of(ctx).textTheme.bodyMedium,
                               ),
                               const SizedBox(height: 4),
                               ObscurableAmount(
                                 amount:
-                                    'To: ${to.totalAmount.toStringAsFixed(2)}',
+                                    'To: ${_ownedTotal(to.totalAmount).toStringAsFixed(2)}',
                                 visible: widget.showAmounts,
                                 style: Theme.of(ctx).textTheme.bodyMedium,
                               ),
@@ -392,7 +399,10 @@ class _HistoryPageState extends State<HistoryPage> {
                 child: KeyedSubtree(
                   key: tour?.historyChart,
                   child: HistoryChart(
-                    historyDays: _historyDays,
+                    historyDays: [
+                      for (final day in _historyDays)
+                        day.copyWith(totalAmount: _ownedTotal(day.totalAmount)),
+                    ],
                     showAmounts: widget.showAmounts,
                   ),
                 ),
@@ -545,7 +555,9 @@ class _HistoryPageState extends State<HistoryPage> {
                                 ),
                                 const Spacer(),
                                 ObscurableAmount(
-                                  amount: item.totalAmount.toStringAsFixed(2),
+                                  amount: _ownedTotal(
+                                    item.totalAmount,
+                                  ).toStringAsFixed(2),
                                   visible: widget.showAmounts,
                                   textAlign: TextAlign.end,
                                   style: Theme.of(context)

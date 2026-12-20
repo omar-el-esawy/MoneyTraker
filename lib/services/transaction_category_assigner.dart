@@ -74,7 +74,8 @@ class TransactionCategoryAssigner {
       throw StateError('Category was not saved');
     }
     final previousTagId = transaction.categoryTagId;
-    final wasRefund = (transaction.categoryAmount ?? 0) < -categoryAmountEpsilon;
+    final wasRefund =
+        (transaction.categoryAmount ?? 0) < -categoryAmountEpsilon;
     if (previousTagId != tagId || wasRefund) {
       if (previousTagId != null) {
         await _reverseSlices(transaction, previousTagId);
@@ -120,7 +121,9 @@ class TransactionCategoryAssigner {
     if (previousTagId == tagId) {
       room -= previous[dayKey] ?? 0;
     }
-    final take = math.min(transaction.amount.abs(), math.max(0.0, room)).toDouble();
+    final take = math
+        .min(transaction.amount.abs(), math.max(0.0, room))
+        .toDouble();
     if (take <= categoryAmountEpsilon) return null;
 
     if (previousTagId != null) {
@@ -172,7 +175,9 @@ class TransactionCategoryAssigner {
     }
 
     final previousTagId = transaction.categoryTagId;
-    final previousSlices = sumCategorySlices(slicesFromTransaction(transaction));
+    final previousSlices = sumCategorySlices(
+      slicesFromTransaction(transaction),
+    );
     if (previousTagId != null && previousTagId != tagId) {
       final reversals = previousSlices.entries.toList()
         ..sort((a, b) => a.key.compareTo(b.key));
@@ -205,9 +210,13 @@ class TransactionCategoryAssigner {
       ],
       openingByTag: {tagId: baseline},
     );
-    final slices = plans.isEmpty ? const <SmsCategorySlice>[] : plans.first.slices;
+    final slices = plans.isEmpty
+        ? const <SmsCategorySlice>[]
+        : plans.first.slices;
     final next = sumCategorySlices(slices);
-    final prior = previousTagId == tagId ? previousSlices : <DateTime, double>{};
+    final prior = previousTagId == tagId
+        ? previousSlices
+        : <DateTime, double>{};
     final days = {...prior.keys, ...next.keys}.toList()..sort();
     for (final day in days) {
       final delta = (next[day] ?? 0) - (prior[day] ?? 0);
@@ -235,6 +244,33 @@ class TransactionCategoryAssigner {
       allocations: encodeCategoryAllocations(slices),
     );
     return tag;
+  }
+
+  /// Moves a normal category allocation onto [day].
+  /// Refunds stay on the day they already reduced.
+  Future<void> moveToDay({
+    required TransactionEntity transaction,
+    required DateTime day,
+  }) async {
+    final id = transaction.id;
+    final tagId = transaction.categoryTagId;
+    if (id == null || tagId == null) return;
+    final amount = transaction.categoryAmount ?? 0;
+    if (amount <= categoryAmountEpsilon) return;
+    final nextDay = categoryDay(day);
+    final previous = sumCategorySlices(slicesFromTransaction(transaction));
+    if (previous.length == 1 && previous.containsKey(nextDay)) return;
+
+    await _reverseSlices(transaction, tagId);
+    await _adjustCategorizedAmount(date: nextDay, tagId: tagId, delta: amount);
+    await _setTransactionCategory(
+      id,
+      tagId: tagId,
+      amount: amount,
+      allocations: encodeCategoryAllocations([
+        SmsCategorySlice(day: nextDay, delta: amount),
+      ]),
+    );
   }
 
   Future<void> clear(TransactionEntity transaction) async {

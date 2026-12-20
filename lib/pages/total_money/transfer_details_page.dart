@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:money_traker/pages/widgets/obscurable_amount.dart';
 import 'package:money_traker/pages/widgets/recent_day_selector.dart';
 import 'package:money_traker/pages/widgets/category_picker.dart';
+import 'package:money_traker/services/transfer_prediction.dart';
 
 class TransferDetailsResult {
   final String toSource;
@@ -17,6 +18,7 @@ class TransferDetailsPage extends StatefulWidget {
   final String fromSource;
   final double amount;
   final Map<String, double> targets;
+  final List<TransferSample> history;
   final bool showAmounts;
 
   const TransferDetailsPage({
@@ -24,6 +26,7 @@ class TransferDetailsPage extends StatefulWidget {
     required this.fromSource,
     required this.amount,
     required this.targets,
+    this.history = const [],
     required this.showAmounts,
   });
 
@@ -38,21 +41,31 @@ class _TransferDetailsPageState extends State<TransferDetailsPage> {
   late DateTime _selectedDate;
   String _query = '';
   String? _toSource;
+  String? _predictedTo;
 
   @override
   void initState() {
     super.initState();
     final now = DateTime.now();
     _selectedDate = DateTime(now.year, now.month, now.day);
-    if (widget.targets.length == 1) {
-      _toSource = widget.targets.keys.first;
-    }
+    _applyPrediction();
   }
 
   @override
   void dispose() {
     _searchController.dispose();
     super.dispose();
+  }
+
+  void _applyPrediction() {
+    _predictedTo = predictTransferDestination(
+      from: widget.fromSource,
+      targets: widget.targets.keys,
+      history: widget.history,
+      amount: widget.amount,
+      at: _selectedDate,
+    );
+    _toSource ??= _predictedTo;
   }
 
   void _finish() {
@@ -74,7 +87,12 @@ class _TransferDetailsPageState extends State<TransferDetailsPage> {
     final colors = theme.colorScheme;
     final query = _query.trim().toLowerCase();
     final names = widget.targets.keys.toList()
-      ..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+      ..sort((a, b) {
+        final aPredicted = a == _predictedTo;
+        final bPredicted = b == _predictedTo;
+        if (aPredicted != bPredicted) return aPredicted ? -1 : 1;
+        return a.toLowerCase().compareTo(b.toLowerCase());
+      });
     final visible = names
         .where((name) => query.isEmpty || name.toLowerCase().contains(query))
         .toList();
@@ -171,7 +189,14 @@ class _TransferDetailsPageState extends State<TransferDetailsPage> {
           RecentDaySelector(
             selectedDate: _selectedDate,
             accent: _accent,
-            onSelected: (day) => setState(() => _selectedDate = day),
+            onSelected: (day) => setState(() {
+              _selectedDate = day;
+              final previous = _predictedTo;
+              _applyPrediction();
+              if (_toSource == null || _toSource == previous) {
+                _toSource = _predictedTo;
+              }
+            }),
           ),
           const SizedBox(height: 28),
           Text(
@@ -229,9 +254,7 @@ class _TransferDetailsPageState extends State<TransferDetailsPage> {
                 padding: EdgeInsets.only(top: index == 0 ? 0 : 8),
                 child: SelectableOptionTile(
                   title: visible[index],
-                  subtitle: widget.showAmounts
-                      ? (widget.targets[visible[index]] ?? 0).toStringAsFixed(2)
-                      : kHiddenAmount,
+                  subtitle: _transferSubtitle(visible[index]),
                   icon: Icons.account_balance_wallet_outlined,
                   selected: _toSource == visible[index],
                   accent: _accent,
@@ -241,5 +264,13 @@ class _TransferDetailsPageState extends State<TransferDetailsPage> {
         ],
       ),
     );
+  }
+
+  String _transferSubtitle(String name) {
+    final amount = widget.showAmounts
+        ? (widget.targets[name] ?? 0).toStringAsFixed(2)
+        : kHiddenAmount;
+    if (name == _predictedTo) return 'Expected · $amount';
+    return amount;
   }
 }

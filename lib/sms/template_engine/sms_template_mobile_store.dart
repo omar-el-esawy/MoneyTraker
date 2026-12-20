@@ -439,6 +439,31 @@ class SmsTemplateMobileStore {
     return rows.isNotEmpty;
   }
 
+  Future<SmsTemplateApplication?> getActiveApplicationByHash(
+    String hash,
+  ) async {
+    final db = await _db;
+    final rows = await db.query(
+      'sms_template_applications_v2',
+      where: 'sms_hash = ? AND undone = 0',
+      whereArgs: [hash],
+      orderBy: 'id DESC',
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    return SmsTemplateApplication.fromMap(rows.first);
+  }
+
+  Future<void> updateOccurredAt(int id, DateTime occurredAt) async {
+    final db = await _db;
+    await db.update(
+      'sms_template_applications_v2',
+      {'occurred_at': occurredAt.millisecondsSinceEpoch},
+      where: 'id = ?',
+      whereArgs: [id],
+    );
+  }
+
   Future<int> insertApplication(SmsTemplateApplication application) async {
     final db = await _db;
     final map = application.toMap()..remove('id');

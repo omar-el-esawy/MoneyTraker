@@ -4,6 +4,7 @@ import 'package:money_traker/model/tag.dart';
 import 'package:money_traker/pages/inbox/refund_page.dart';
 import 'package:money_traker/pages/widgets/category_picker.dart';
 import 'package:money_traker/pages/widgets/recent_day_selector.dart';
+import 'package:money_traker/services/category_prediction.dart';
 import 'package:money_traker/services/inbox_logic.dart';
 import 'package:money_traker/services/inbox_store.dart';
 
@@ -19,12 +20,58 @@ class QuickAdjustmentDetailsResult {
   });
 }
 
+/// What a finished add or subtract should write, including a chosen refund.
+class QuickAdjustmentSave {
+  final String? categoryName;
+  final double? categoryAmount;
+  final DateTime? effectiveDate;
+  final int? refundTagId;
+  final String? refundName;
+
+  const QuickAdjustmentSave({
+    this.categoryName,
+    this.categoryAmount,
+    this.effectiveDate,
+    this.refundTagId,
+    this.refundName,
+  });
+}
+
+QuickAdjustmentSave quickAdjustmentSave({
+  required double amount,
+  required QuickAdjustmentDetailsResult details,
+  DateTime? now,
+}) {
+  final clock = now ?? DateTime.now();
+  final selected = DateTime(
+    details.selectedDate.year,
+    details.selectedDate.month,
+    details.selectedDate.day,
+  );
+  final today = DateTime(clock.year, clock.month, clock.day);
+  final refund = details.refund;
+  final isToday =
+      selected.year == today.year &&
+      selected.month == today.month &&
+      selected.day == today.day;
+  return QuickAdjustmentSave(
+    categoryName: refund == null ? details.categoryName : null,
+    categoryAmount: refund == null && details.categoryName != null
+        ? amount
+        : null,
+    effectiveDate: isToday ? null : selected,
+    refundTagId: refund?.tagId,
+    refundName: refund?.name,
+  );
+}
+
 class QuickAdjustmentDetailsPage extends StatefulWidget {
   final bool isAdd;
   final String sourceName;
   final double amount;
   final List<Tag> categories;
   final Map<int, int> usageByTagId;
+  final List<CategorySpendSample> history;
 
   const QuickAdjustmentDetailsPage({
     super.key,
@@ -33,6 +80,7 @@ class QuickAdjustmentDetailsPage extends StatefulWidget {
     required this.amount,
     required this.categories,
     this.usageByTagId = const {},
+    this.history = const [],
   });
 
   @override
@@ -107,7 +155,11 @@ class _QuickAdjustmentDetailsPageState
     if (!mounted || target == null) return;
     setState(() {
       _refund = target;
-      _selectedDate = DateTime(target.day.year, target.day.month, target.day.day);
+      _selectedDate = DateTime(
+        target.day.year,
+        target.day.month,
+        target.day.day,
+      );
       _selectedCategory = null;
       _usingCustomCategory = false;
     });
@@ -290,6 +342,9 @@ class _QuickAdjustmentDetailsPageState
             categories: widget.categories,
             suggestionType: widget.isAdd ? TagType.income : TagType.expense,
             usageByTagId: widget.usageByTagId,
+            history: widget.history,
+            amount: widget.amount,
+            at: _selectedDate,
             accent: accent,
             categoryIcon: widget.isAdd
                 ? Icons.arrow_downward_rounded

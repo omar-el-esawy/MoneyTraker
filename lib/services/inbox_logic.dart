@@ -1,5 +1,6 @@
 import 'package:money_traker/domain/entities/transaction_entity.dart';
 import 'package:money_traker/model/tag.dart';
+import 'package:money_traker/services/category_prediction.dart';
 import 'package:money_traker/services/category_suggestions.dart';
 import 'package:money_traker/sms/sms_category_plan.dart';
 
@@ -54,6 +55,7 @@ class InboxItem {
 
   InboxItem copyWith({
     bool? read,
+    DateTime? occurredAt,
     bool? needsCategory,
     String? chosenName,
     bool clearChosenName = false,
@@ -65,7 +67,7 @@ class InboxItem {
       kind: kind,
       createdAt: createdAt,
       read: read ?? this.read,
-      occurredAt: occurredAt,
+      occurredAt: occurredAt ?? this.occurredAt,
       transactionId: transactionId,
       bank: bank,
       amount: amount,
@@ -281,6 +283,40 @@ List<HistoryCashShift> refundCashShifts({
   ];
 }
 
+/// Keeps the original clock time and moves the recorded transfer onto [day].
+DateTime recordedAtOnDay(DateTime original, DateTime day) {
+  return DateTime(
+    day.year,
+    day.month,
+    day.day,
+    original.hour,
+    original.minute,
+    original.second,
+    original.millisecond,
+    original.microsecond,
+  );
+}
+
+bool sameRecordedDay(DateTime a, DateTime b) =>
+    categoryDay(a) == categoryDay(b);
+
+/// Moves a recorded transfer's cash from [from] onto [to].
+/// [delta] is the signed source change: money out is negative.
+List<HistoryCashShift> moveRecordedCashShifts({
+  required double delta,
+  required DateTime from,
+  required DateTime to,
+}) {
+  if (delta.abs() <= categoryAmountEpsilon) return const [];
+  final fromDay = categoryDay(from);
+  final toDay = categoryDay(to);
+  if (fromDay == toDay) return const [];
+  return [
+    HistoryCashShift(day: fromDay, delta: -delta),
+    HistoryCashShift(day: toDay, delta: delta),
+  ];
+}
+
 /// Puts a hand-picked refund's cash back on the transfer day.
 /// An automatic refund never moved the cash, so it stays where it is.
 List<HistoryCashShift> undoRefundCashShifts({
@@ -370,6 +406,14 @@ List<InboxItem> capInbox(List<InboxItem> items) {
   return items.take(inboxItemLimit).toList();
 }
 
+/// Drops one card from the list. The transfer itself stays saved.
+List<InboxItem> removeInboxItem(List<InboxItem> items, String id) {
+  return [
+    for (final item in items)
+      if (item.id != id) item,
+  ];
+}
+
 /// The first snapshot remembers transfers that were already saved.
 /// [baselineIds] are the ids from before this sync, so a transfer that
 /// arrives during that sync still shows up. An empty baseline means this
@@ -440,6 +484,7 @@ List<SuggestedCategory> suggestionsForTransaction({
   required TransactionEntity transaction,
   required List<Tag> tags,
   required Map<int, int> usageByTagId,
+  List<CategorySpendSample> history = const [],
 }) {
   if (transaction.categoryTagId != null || transaction.amount.abs() == 0) {
     return const [];
@@ -447,21 +492,30 @@ List<SuggestedCategory> suggestionsForTransaction({
   final type = transaction.type == TransactionType.debit
       ? TagType.expense
       : TagType.income;
-  return suggestFamousCategories(
+  return suggestLikelyCategories(
     type: type,
     tags: tags,
     usageByTagId: usageByTagId,
+    history: history,
+    amount: transaction.amount.abs(),
+    at: transaction.date,
   );
 }
 
 /// [offer] null means the installed app is current, so update cards go away.
 /// The same offer keeps its read state.
-List<InboxItem> planUpdateOffer(List<InboxItem> items, {InboxItem? offer}) {
+/// A dismissed offer stays gone until a newer version is offered.
+List<InboxItem> planUpdateOffer(
+  List<InboxItem> items, {
+  InboxItem? offer,
+  Set<String> dismissedIds = const {},
+}) {
   final rest = [
     for (final item in items)
       if (item.kind != InboxKind.update) item,
   ];
   if (offer == null) return rest;
+  if (dismissedIds.contains(offer.id)) return rest;
   for (final item in items) {
     if (item.id == offer.id) return capInbox([item, ...rest]);
   }

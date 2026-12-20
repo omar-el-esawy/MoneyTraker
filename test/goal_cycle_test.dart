@@ -122,6 +122,65 @@ void main() {
     expect(expense, 0);
   });
 
+  test('the spending chart keeps excluded categories off each day', () {
+    final series = spendingGoalSeries([
+      GoalSpendingDayInput(
+        date: DateTime(2026, 12, 1),
+        drop: 3000,
+        taggedExpenses: 3000,
+        excludedExpenses: 2500,
+      ),
+      GoalSpendingDayInput(
+        date: DateTime(2026, 12, 2),
+        drop: 400,
+        taggedExpenses: 400,
+        excludedExpenses: 0,
+      ),
+    ]);
+
+    expect(series.expense, 900);
+    expect(series.days, hasLength(2));
+    expect(series.days[0].dailyDelta, 500);
+    expect(series.days[1].dailyDelta, 400);
+    expect(series.days[1].progress, 900);
+  });
+
+  test('the spending chart still counts a drop with no category', () {
+    final series = spendingGoalSeries([
+      GoalSpendingDayInput(
+        date: DateTime(2026, 12, 1),
+        drop: 800,
+        taggedExpenses: 0,
+        excludedExpenses: 0,
+      ),
+    ]);
+
+    expect(series.expense, 800);
+    expect(series.days.single.dailyDelta, 800);
+  });
+
+  test('the spending chart puts categorized spending on its own day', () {
+    final series = spendingGoalSeries([
+      GoalSpendingDayInput(
+        date: DateTime(2026, 12, 1),
+        drop: 0,
+        taggedExpenses: 100,
+        excludedExpenses: 0,
+      ),
+      GoalSpendingDayInput(
+        date: DateTime(2026, 12, 2),
+        drop: 100,
+        taggedExpenses: 0,
+        excludedExpenses: 0,
+      ),
+    ]);
+
+    expect(series.expense, 100);
+    expect(series.days[0].dailyDelta, 100);
+    expect(series.days[1].dailyDelta, 0);
+    expect(series.days[1].progress, 100);
+  });
+
   test('a categorized decrease is not counted twice', () {
     final day = goalDayContribution(
       netChange: -10,
@@ -172,12 +231,14 @@ void main() {
 
     expect(pace.cycleDays, 30);
     expect(pace.dayNumber, 9);
+    expect(pace.daysRemaining, 22);
     expect(pace.dailyAllowance, 200);
     expect(pace.expectedByToday, 1800);
     expect(pace.overage, 200);
+    expect(pace.dailyLeft, closeTo(4000 / 22, 0.0000001));
     expect(
       goalStatusLabel(goal: goal, cycle: cycle, progress: 2000, now: now),
-      'Over limit · Save 200 tomorrow',
+      'Over pace · ${compactGoalAmount(4000 / 22)}/day left',
     );
   });
 
@@ -245,9 +306,10 @@ void main() {
     expect(pace.cycleDays, 28);
     expect(pace.dayNumber, 9);
     expect(pace.dailyAllowance, closeTo(6000 / 28, 0.0000001));
+    expect(pace.daysRemaining, 20);
     expect(
       goalStatusLabel(goal: goal, cycle: cycle, progress: 2000, now: now),
-      'Over limit · Save ${compactGoalAmount(2000 - (6000 / 28) * 9)} tomorrow',
+      'Over pace · 200/day left',
     );
   });
 
@@ -271,7 +333,7 @@ void main() {
     );
   });
 
-  test('hidden amounts keep Over limit without the save hint', () {
+  test('hidden amounts keep Over pace without the daily hint', () {
     final goal = _goal(
       type: GoalType.repeatingDays,
       targetAmount: 6000,
@@ -289,7 +351,95 @@ void main() {
         now: now,
         showAmounts: false,
       ),
-      'Over limit',
+      'Over pace',
+    );
+  });
+
+  test('spending past the full budget drops the daily catch-up hint', () {
+    final goal = _goal(
+      type: GoalType.repeatingDays,
+      targetAmount: 6000,
+      repeatEveryDays: 30,
+      repeatStartDate: DateTime(2026, 11, 1),
+    );
+    final now = DateTime(2026, 11, 9);
+    final cycle = goal.currentCycle(now: now).range;
+
+    expect(
+      goalStatusLabel(goal: goal, cycle: cycle, progress: 7000, now: now),
+      'Over budget · 1000 over',
+    );
+    expect(
+      spendingStatusIsWarning(
+        goal: goal,
+        cycle: cycle,
+        progress: 7000,
+        now: now,
+      ),
+      isTrue,
+    );
+  });
+
+  test('lowering the budget below what is already spent shows over budget', () {
+    final goal = _goal(
+      type: GoalType.repeatingDays,
+      targetAmount: 1500,
+      repeatEveryDays: 30,
+      repeatStartDate: DateTime(2026, 11, 1),
+    );
+    final now = DateTime(2026, 11, 9);
+    final cycle = goal.currentCycle(now: now).range;
+
+    expect(
+      goalStatusLabel(goal: goal, cycle: cycle, progress: 2000, now: now),
+      'Over budget · 500 over',
+    );
+  });
+
+  test('hidden amounts keep Over budget without the overage figure', () {
+    final goal = _goal(
+      type: GoalType.repeatingDays,
+      targetAmount: 6000,
+      repeatEveryDays: 30,
+      repeatStartDate: DateTime(2026, 11, 1),
+    );
+    final now = DateTime(2026, 11, 9);
+    final cycle = goal.currentCycle(now: now).range;
+
+    expect(
+      goalStatusLabel(
+        goal: goal,
+        cycle: cycle,
+        progress: 7000,
+        now: now,
+        showAmounts: false,
+      ),
+      'Over budget',
+    );
+  });
+
+  test('day 29 over pace uses the remaining days including today', () {
+    final goal = _goal(
+      type: GoalType.repeatingDays,
+      targetAmount: 6000,
+      repeatEveryDays: 30,
+      repeatStartDate: DateTime(2026, 11, 1),
+    );
+    final now = DateTime(2026, 11, 29);
+    final cycle = goal.currentCycle(now: now).range;
+    final pace = computeSpendingPace(
+      targetAmount: goal.targetAmount,
+      cycle: cycle,
+      spent: 5900,
+      now: now,
+    );
+
+    expect(pace.dayNumber, 29);
+    expect(pace.daysRemaining, 2);
+    expect(pace.dailyLeft, 50);
+    expect(
+      goalStatusLabel(goal: goal, cycle: cycle, progress: 5900, now: now),
+      'Over pace · 50/day left',
     );
   });
 }
